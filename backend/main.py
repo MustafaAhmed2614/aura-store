@@ -1,5 +1,5 @@
 from fastapi import FastAPI
-from fastapi import HTTPException
+from fastapi import HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import hashlib
@@ -19,7 +19,7 @@ app.add_middleware(
     ],
     allow_credentials=False,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 
@@ -366,8 +366,42 @@ def register_order_attempt(order: OrderRequest):
 
 
 
-def register_supabase_order(order: OrderRequest):
+def get_order_customer(authorization: str | None):
+    if authorization is None:
+        return None
+
+    scheme, _, token = authorization.partition(" ")
+
+    if scheme.lower() != "bearer" or not token.strip():
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid authentication token"
+        )
+
+    try:
+        result = supabase.auth.get_user(token.strip())
+    except Exception:
+        raise HTTPException(
+            status_code=401,
+            detail="Unable to verify customer session"
+        )
+
+    if not result.user:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid customer session"
+        )
+
+    return result.user
+
+
+def register_supabase_order(
+    order: OrderRequest,
+    customer=None
+):
     payload = order.model_dump(exclude={"request_id"})
+    if customer:
+        payload["user_id"] = str(customer.id)
 
     payload_json = json.dumps(
         payload,
@@ -380,6 +414,8 @@ def register_supabase_order(order: OrderRequest):
     ).hexdigest()
 
     order_data = {
+        "user_id": str(customer.id) if customer else None,
+        "email": customer.email if customer else None,
         "request_id": order.request_id,
         "payload_hash": payload_hash,
         "status": "pending",
@@ -435,6 +471,15 @@ def register_supabase_order(order: OrderRequest):
             )
 
         saved_order = existing.data[0]
+
+        expected_owner = str(customer.id) if customer else None
+
+        if saved_order.get("user_id") != expected_owner:
+            raise HTTPException(
+                status_code=409,
+                detail="Order request ownership conflict"
+            )
+
 
         if saved_order.get("payload_hash") != payload_hash:
             raise HTTPException(
@@ -1098,7 +1143,12 @@ async def test_business_profile():
 
 
 @app.post("/api/orders")
-async def create_order(order: OrderRequest):
+async def create_order(
+    order: OrderRequest,
+    authorization: str | None = Header(default=None)
+):
+    customer = get_order_customer(authorization)
+
     if not HHC_API_KEY or not os.getenv("HHC_BP_ID"):
         raise HTTPException(
             status_code=500,
@@ -1114,7 +1164,7 @@ async def create_order(order: OrderRequest):
     
     # Register checkout in Supabase before local validation.
     # Real HHC submission remains disabled.
-    supabase_registration = register_supabase_order(order)
+    supabase_registration = register_supabase_order(order, customer)
 
     if supabase_registration["status"] == "duplicate":
         raise HTTPException(

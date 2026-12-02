@@ -208,6 +208,14 @@ export default function App() {
 
   // BAZAAR_AUTH_START
   const [authUser, setAuthUser] = useState(null);
+
+  // BAZAAR ORDER HISTORY
+  const [myOrders, setMyOrders] = useState([]);
+  const [myOrdersOwner, setMyOrdersOwner] = useState(null);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersError, setOrdersError] = useState('');
+  const [showMyOrders, setShowMyOrders] = useState(false);
+  const [expandedOrder, setExpandedOrder] = useState(null);
   const [authLoading, setAuthLoading] = useState(Boolean(supabase));
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState('login');
@@ -250,7 +258,65 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    setMyOrders([]);
+    setMyOrdersOwner(null);
+    setOrdersError('');
+    setShowMyOrders(false);
+    setExpandedOrder(null);
+    setOrdersLoading(false);
+  }, [authUser?.id]);
+
+  useEffect(() => {
+    if (!supabase || !authUser?.id ||
+        !isAuthOpen || authMode !== 'account' ||
+        !showMyOrders) return;
+
+    let active = true;
+    const owner = authUser.id;
+
+    const loadMyOrders = async () => {
+      setOrdersLoading(true);
+      setOrdersError('');
+      setMyOrders([]);
+      setMyOrdersOwner(null);
+
+      try {
+        const { data, error } = await supabase
+          .from('orders')
+          .select(
+            'id, user_id, tracking_number, created_at, ' +
+            'status, items, total_amount, payment_method, ' +
+            'customer_address, customer_city'
+          )
+          .eq('user_id', owner)
+          .order('created_at', { ascending: false });
+
+        if (error) throw error;
+
+        if (active) {
+          setMyOrders(data || []);
+          setMyOrdersOwner(owner);
+        }
+      } catch (error) {
+        if (active) {
+          setOrdersError('Unable to load your orders. Please try again.');
+        }
+      } finally {
+        if (active) setOrdersLoading(false);
+      }
+    };
+
+    loadMyOrders();
+
+    return () => {
+      active = false;
+    };
+  }, [authUser?.id, isAuthOpen, authMode, showMyOrders]);
+
   const openAuth = (mode = 'login') => {
+    setShowMyOrders(false);
+    setExpandedOrder(null);
     setAuthMode(mode);
     setAuthError('');
     setAuthNotice('');
@@ -793,6 +859,7 @@ console.log("Website Products:", formattedProducts.length);
 
 
 const checkoutPayloadKey = JSON.stringify({
+  checkout_owner: authUser?.id || 'guest',
   products: cart.map(item => ({
     product_id: item.id,
     quantity: item.quantity
@@ -845,6 +912,29 @@ const handlePlaceOrder = async (e) => {
       orderRequestIdRef.current = crypto.randomUUID();
     }
 
+    const checkoutHeaders = {
+      'Content-Type': 'application/json'
+    };
+
+    if (authUser?.id) {
+      if (!supabase) {
+        throw new Error('Authentication is unavailable.');
+      }
+
+      const { data, error } = await supabase.auth.getSession();
+      const session = data?.session;
+
+      if (error || !session?.access_token ||
+          session.user?.id !== checkoutOwner) {
+        throw new Error(
+          'Your session has expired. Please log in again.'
+        );
+      }
+
+      checkoutHeaders.Authorization =
+        `Bearer ${session.access_token}`;
+    }
+
     const orderPayload = {
       request_id: orderRequestIdRef.current,
       products: cart.map(item => ({
@@ -863,9 +953,7 @@ const handlePlaceOrder = async (e) => {
       `${baseUrl.replace(/\/$/, '')}/api/orders`,
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: checkoutHeaders,
         body: JSON.stringify(orderPayload)
       }
     );
@@ -1082,6 +1170,169 @@ const handlePlaceOrder = async (e) => {
                       <p className="font-serif text-xl font-bold text-[#173D2E]">{authDisplayName}</p>
                       <p className="mt-1 break-all text-sm text-[#173D2E]/60">{authUser.email}</p>
                     </div>
+                    {/* BAZAAR MY ORDERS */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMyOrders(prev => !prev);
+                        setExpandedOrder(null);
+                      }}
+                      className="flex w-full items-center justify-between rounded-2xl border border-[#BF9F62]/50 bg-white px-4 py-4 font-bold text-[#173D2E] hover:bg-[#EFEAE0]"
+                    >
+                      <span>My Orders</span>
+                      <span>{showMyOrders ? '−' : '›'}</span>
+                    </button>
+
+                    {showMyOrders && (
+                      <div className="space-y-3 text-left">
+                        <div className="flex items-center justify-between">
+                          <h3 className="font-serif text-lg font-bold">
+                            Order History
+                          </h3>
+                        </div>
+
+                        {ordersLoading && (
+                          <p className="py-6 text-center text-sm">
+                            Loading your orders...
+                          </p>
+                        )}
+
+                        {ordersError && (
+                          <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">
+                            {ordersError}
+                          </p>
+                        )}
+
+                        {!ordersLoading && !ordersError &&
+                         myOrdersOwner === authUser.id &&
+                         myOrders.length === 0 && (
+                          <div className="rounded-2xl border border-[#BF9F62]/30 bg-white p-6 text-center">
+                            <p className="font-bold">No orders yet</p>
+                            <p className="mt-2 text-xs opacity-60">
+                              Your future orders will appear here.
+                            </p>
+                          </div>
+                        )}
+
+                        {myOrdersOwner === authUser.id &&
+                         myOrders.map(order => {
+                          const items = Array.isArray(order.items)
+                            ? order.items : [];
+
+                          const status = order.status === 'validated_test'
+                            ? 'Test order'
+                            : String(order.status || 'Pending')
+                                .replace(/_/g, ' ');
+
+                          return (
+                            <div
+                              key={order.id}
+                              className="rounded-2xl border border-[#BF9F62]/30 bg-white p-4 shadow-sm"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <p className="text-sm font-bold">
+                                  Order #{String(order.id).slice(0, 12)}
+                                </p>
+                                <span className="rounded-full bg-[#173D2E]/10 px-3 py-1 text-xs font-semibold capitalize">
+                                  {status}
+                                </span>
+                              </div>
+
+                              <p className="mt-2 text-xs opacity-60">
+                                {new Date(order.created_at).toLocaleDateString(
+                                  'en-PK',
+                                  {
+                                    day: 'numeric',
+                                    month: 'long',
+                                    year: 'numeric'
+                                  }
+                                )}
+                              </p>
+
+                              <div className="mt-4 flex justify-between border-t border-[#BF9F62]/20 pt-3 text-sm">
+                                <span>
+                                  {items.reduce(
+                                    (sum, item) =>
+                                      sum + Number(item.quantity || 0),
+                                    0
+                                  )} item(s)
+                                </span>
+                                <strong>
+                                  {order.total_amount == null
+                                    ? 'Not yet calculated'
+                                    : 'Rs. ' + Number(order.total_amount)
+                                        .toLocaleString('en-PK')}
+                                </strong>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => setExpandedOrder(
+                                  expandedOrder === order.id
+                                    ? null : order.id
+                                )}
+                                className="mt-3 w-full rounded-xl border border-[#BF9F62]/40 px-3 py-2 text-xs font-bold hover:bg-[#F5F1E6]"
+                              >
+                                {expandedOrder === order.id
+                                  ? 'Hide Details'
+                                  : 'View Order Details'}
+                              </button>
+
+                              {expandedOrder === order.id && (
+                                <div className="mt-3 space-y-3 border-t border-[#BF9F62]/20 pt-3 text-xs">
+                                  {items.map((item, index) => {
+                                    const product = products.find(
+                                      p => String(p.id) ===
+                                        String(item.product_id)
+                                    );
+
+                                    return (
+                                      <div
+                                        key={index}
+                                        className="rounded-xl bg-[#F5F1E6] p-3"
+                                      >
+                                        <p className="font-bold">
+                                          {item.name || product?.name ||
+                                            `Product #${item.product_id}`}
+                                        </p>
+                                        <p className="mt-1">
+                                          Quantity: {item.quantity}
+                                        </p>
+                                      </div>
+                                    );
+                                  })}
+
+                                  <p>
+                                    <strong>Payment:</strong>{' '}
+                                    {order.payment_method === 'cod'
+                                      ? 'Cash on Delivery'
+                                      : order.payment_method || 'N/A'}
+                                  </p>
+
+                                  <p>
+                                    <strong>Delivery Address:</strong>{' '}
+                                    {order.customer_address || 'N/A'}
+                                  </p>
+
+                                  <p>
+                                    <strong>Tracking Number:</strong>{' '}
+                                    {order.tracking_number || 'Not available yet'}
+                                  </p>
+
+                                  {order.status === 'validated_test' && (
+                                    <p className="rounded-lg bg-amber-50 p-2 text-amber-800">
+                                      This is a test order.
+                                      No supplier order was placed.
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
                     <button
                       type="button"
                       onClick={async () => {
