@@ -213,6 +213,52 @@ class OrderRequest(BaseModel):
     phone: str
     address: str
     destination_city: str
+    # Policy acceptance. Optional so the live checkout keeps working during rollout;
+    # see enforce_terms_acceptance().
+    terms_accepted: bool | None = None
+    terms_version: str | None = None
+
+
+# Policy versions customers may accept. Keep in sync with src/content/policies.js.
+SUPPORTED_POLICY_VERSIONS = {"2026-12-10"}
+# Fields that must not change the order fingerprint, so retries and old orders stay comparable.
+ORDER_HASH_EXCLUDE = {"request_id", "terms_accepted", "terms_version"}
+
+
+def enforce_terms_acceptance(order: "OrderRequest"):
+    """Reject orders without valid policy acceptance.
+
+    - terms_accepted explicitly false, or a version we do not know: always rejected.
+    - terms_accepted missing (old frontend): rejected only when
+      REQUIRE_TERMS_ACCEPTANCE=true. Leave it unset until the new frontend is live.
+    """
+    require = os.getenv("REQUIRE_TERMS_ACCEPTANCE", "false").lower() == "true"
+
+    if order.terms_accepted is None and not order.terms_version:
+        if require:
+            raise HTTPException(
+                status_code=400,
+                detail="You must accept the Terms & Conditions to place an order."
+            )
+        return None
+
+    if order.terms_accepted is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="You must accept the Terms & Conditions to place an order."
+        )
+
+    if order.terms_version not in SUPPORTED_POLICY_VERSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="The policy version is out of date. Please refresh the page and try again."
+        )
+
+    return {
+        "terms_version": order.terms_version,
+        # Always server-generated, never taken from the client.
+        "terms_accepted_at": datetime.now(timezone.utc).isoformat()
+    }
 
 
 
@@ -274,7 +320,7 @@ upgrade_orders_db()
 
 def register_order_attempt(order: OrderRequest):
     # Same order details produce the same fingerprint
-    payload = order.model_dump(exclude={"request_id"})
+    payload = order.model_dump(exclude=ORDER_HASH_EXCLUDE)
 
     payload_json = json.dumps(
         payload,
@@ -397,9 +443,10 @@ def get_order_customer(authorization: str | None):
 
 def register_supabase_order(
     order: OrderRequest,
-    customer=None
+    customer=None,
+    terms_record=None
 ):
-    payload = order.model_dump(exclude={"request_id"})
+    payload = order.model_dump(exclude=ORDER_HASH_EXCLUDE)
     if customer:
         payload["user_id"] = str(customer.id)
 
@@ -435,6 +482,10 @@ def register_supabase_order(
             for item in order.products
         ]
     }
+
+    # Columns exist only after supabase/migrations/20261210_order_terms_acceptance.sql is applied.
+    if terms_record:
+        order_data.update(terms_record)
 
     try:
         result = (
@@ -1164,7 +1215,9 @@ async def create_order(
     
     # Register checkout in Supabase before local validation.
     # Real HHC submission remains disabled.
-    supabase_registration = register_supabase_order(order, customer)
+    terms_record = enforce_terms_acceptance(order)
+
+    supabase_registration = register_supabase_order(order, customer, terms_record)
 
     if supabase_registration["status"] == "duplicate":
         raise HTTPException(

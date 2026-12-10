@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Disallow: /cart
+Disallow: /checkout
+Disallow: /account
+Disallow: /wishlist
+Disallow: /search
+Disallow: /api/
+
+Sitemap: https://bazaarretail.com/sitemap.xml
