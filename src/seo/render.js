@@ -15,6 +15,10 @@ export function plainText(html, max = 500) {
     .replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
+// Crawlable text stays in the served HTML but is visually hidden, so users never see an unstyled
+// flash before React mounts (React replaces it with the same page content).
+const HIDDEN = 'position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0';
+
 /** Insert page-specific head tags and crawlable body HTML into the built index.html shell. */
 export function injectHead(html, o) {
   const { title, description, path, robots = 'index, follow, max-image-preview:large', type = 'website', image = DEFAULT_IMAGE, jsonLd = [], body = '' } = o;
@@ -41,7 +45,7 @@ export function injectHead(html, o) {
     .replace(/<title>[\s\S]*?<\/title>/, `<title>${esc(t)}</title>`)
     .replace(/<meta\s+name="description"[^>]*>/, '')
     .replace('</head>', `    ${tags}\n  </head>`)
-    .replace('<div id="root"></div>', `<div id="root"><div class="page-container" style="padding-block:2.5rem">${body}</div></div>`);
+    .replace('<div id="root"></div>', `<div id="root"><div data-seo-body style="${HIDDEN}">${body}</div></div>`);
 }
 
 export const sitemapXml = (urls) =>
