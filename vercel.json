@@ -2,11 +2,27 @@
   "rewrites": [
     { "source": "/product/:id", "destination": "/api/render?type=product&id=:id" },
     { "source": "/category/:slug", "destination": "/api/render?type=category&slug=:slug" },
+    { "source": "/admin", "destination": "/app-shell.html" },
+    { "source": "/admin/:rest*", "destination": "/app-shell.html" },
     { "source": "/:page(search|wishlist|cart|checkout|account)", "destination": "/app-shell.html" },
     { "source": "/account/:rest*", "destination": "/app-shell.html" },
     { "source": "/:path*", "destination": "/api/render?type=notfound" }
   ],
   "headers": [
+    {
+      "source": "/admin",
+      "headers": [
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive" },
+        { "key": "Cache-Control", "value": "no-store" }
+      ]
+    },
+    {
+      "source": "/admin/:rest*",
+      "headers": [
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive" },
+        { "key": "Cache-Control", "value": "no-store" }
+      ]
+    },
     {
       "source": "/:page(search|wishlist|cart|checkout|account)",
       "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow" }]

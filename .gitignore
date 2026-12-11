@@ -60,3 +60,9 @@ dist/
 .vercel/
 
 public/seo
+
+# Local isolated-test tooling and credentials (never commit)
+scripts/testdb/
+.env.testdb.local
+backend/.env.testdb.local
+supabase/test-schema/

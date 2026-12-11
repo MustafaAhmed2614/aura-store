@@ -13,6 +13,7 @@ from decimal import Decimal, InvalidOperation
 from supabase import create_client
 from datetime import datetime, timedelta, timezone
 import order_lifecycle as lifecycle
+import pricing
 
 logger = logging.getLogger("bazaar.orders")
 app = FastAPI(title="Bazaar Retail Backend")
@@ -59,6 +60,9 @@ supabase = create_client(
 
 
 HHC_API_KEY = os.getenv("HHC_API_KEY")
+
+# Admin-managed visibility / price / category overrides (see pricing.py).
+override_cache = pricing.OverrideCache(lambda: supabase)
 
 
 async def get_hhc_checkout_preview(products, destination_city):
@@ -135,6 +139,32 @@ async def test_hhc():
 
 
 
+def apply_public_overrides(items):
+    """Drop hidden products and attach the authoritative price/category as `bz`.
+
+    The storefront and the SEO build read `bz` instead of recomputing, so every surface agrees.
+    STRIP_SUPPLIER_COST=true also removes raw cost fields (deploy the frontend first).
+    """
+    rows = override_cache.load()
+    strip = env_flag("STRIP_SUPPLIER_COST")
+    out = []
+    for item in items if isinstance(items, list) else []:
+        try:
+            pid = int(item["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        ov = pricing.effective(pid, rows)
+        if ov["hidden"]:
+            continue
+        item = dict(item)
+        item["bz"] = {"price": pricing.selling_price(item, rows), "category": ov["category"]}
+        if strip:
+            for key in ("salePrice", "wholesalePrice", "price", "costPrice"):
+                item.pop(key, None)
+        out.append(item)
+    return out
+
+
 @app.get("/api/products")
 async def get_products(page: int = 1):
     if page < 1:
@@ -166,7 +196,7 @@ async def get_products(page: int = 1):
             data = response.json()
 
             return {
-                "data": data.get("data", []),
+                "data": apply_public_overrides(data.get("data", [])),
                 "current_page": data.get("current_page", page),
                 "total": data.get("total"),
                 "per_page": data.get("per_page", 100)
@@ -271,12 +301,9 @@ def enforce_terms_acceptance(order: "OrderRequest"):
 
 
 # Bazaar Retail pricing configuration
-CUSTOM_PRICES = {
-    186: 1450,
-    996: 1890,
-}
+CUSTOM_PRICES = pricing.LEGACY_PRICES  # legacy defaults; live values come from product_overrides
 
-PROFIT_MARGIN = 1000
+PROFIT_MARGIN = pricing.PROFIT_MARGIN
 SHIPPING_FEE = 250
 
 
@@ -630,23 +657,8 @@ def mark_order_validation_failed(request_id: str):
 
 
 def calculate_product_price(product):
-    product_id = int(product["id"])
-
-    if product_id in CUSTOM_PRICES:
-        return CUSTOM_PRICES[product_id]
-
-    wholesale_cost = float(
-        product.get("salePrice")
-        or product.get("wholesalePrice")
-        or product.get("price")
-        or 0
-    )
-
-    return (
-        wholesale_cost + PROFIT_MARGIN
-        if wholesale_cost > 0
-        else 999
-    )
+    """Authoritative customer price (admin override > legacy custom price > cost + margin)."""
+    return pricing.selling_price(product, override_cache.load())
 
 
 def validate_hhc_checkout_preview(preview, customer_total):
@@ -1284,6 +1296,18 @@ async def create_order(
     }
 
     subtotal = 0
+    snapshot_items = []
+    # Always read fresh overrides for checkout so admin price/visibility changes apply immediately.
+    try:
+        override_rows = override_cache.load(strict=True)
+    except pricing.OverridesUnavailable:
+        # Fail closed: never price or sell from fallback data when overrides cannot be verified.
+        # verification_failed is the existing retryable state (same request id can be retried).
+        update_supabase_order_status(order.request_id, "verification_failed")
+        raise HTTPException(
+            status_code=503,
+            detail="Prices could not be verified right now. Please try again in a moment."
+        )
 
     for item in order.products:
         product = product_map.get(item.product_id)
@@ -1319,6 +1343,7 @@ async def create_order(
             int(product.get("quantity") or 0) < item.quantity
             or int(product.get("stockStatus") or 0) != 1
             or str(product.get("product_status", "")).lower() != "publish"
+            or pricing.is_hidden(item.product_id, override_rows)
         ):
             
             # Record validation failure in Supabase first.
@@ -1340,8 +1365,15 @@ async def create_order(
                 detail=f"Product {item.product_id} is unavailable"
             )
 
-        price = calculate_product_price(product)
+        price = pricing.selling_price(product, override_rows)
         subtotal += price * item.quantity
+        snapshot_items.append({
+            "product_id": item.product_id,
+            "name": str(product.get("name") or product.get("title") or "")[:200],
+            "quantity": item.quantity,
+            "unit_price": price,
+            "supplier_unit_cost": pricing.supplier_cost(product) or None,
+        })
 
    
     grand_total = subtotal + SHIPPING_FEE
@@ -1389,6 +1421,11 @@ async def create_order(
             status_code=500,
             detail="Unable to save validated order total"
         )
+
+    # Immutable order-time cost snapshot (best effort: never blocks an order).
+    save_cost_snapshot(
+        order.request_id, snapshot_items, subtotal, grand_total, hhc_cost_check
+    )
 
  
     # Live submission branch.
@@ -1522,7 +1559,15 @@ async def debug_products():
 
 
 @app.get("/api/products/page/{page_number}")
+async def get_public_products_page(page_number: int):
+    data = await get_products_by_page(page_number)
+    if isinstance(data, dict) and isinstance(data.get("data"), list):
+        data = {**data, "data": apply_public_overrides(data["data"])}
+    return data
+
+
 async def get_products_by_page(page_number: int):
+    """RAW supplier page. Internal use only: never return this directly to the public."""
     if page_number < 1 or page_number > 200:
         raise HTTPException(
             status_code=400,
@@ -1555,13 +1600,15 @@ async def get_products_by_page(page_number: int):
             )
             response.raise_for_status()
 
-        return response.json()
+        payload = response.json()
 
     except (httpx.HTTPStatusError, httpx.RequestError):
         raise HTTPException(
             status_code=502,
             detail="Unable to fetch HHC product page"
         )
+
+    return payload
 
 
 async def find_hhc_product(product_id: int, max_pages: int = 30):
@@ -1723,6 +1770,26 @@ def get_supabase_uncertain_orders():
 
 
 
+
+
+def save_cost_snapshot(request_id, items, subtotal, grand_total, hhc_cost_check):
+    """Write the supplier cost/fee snapshot once. Needs the admin migration; failures are only logged."""
+    try:
+        snapshot = {
+            "items": items,
+            "subtotal": subtotal,
+            "shipping_fee_charged": SHIPPING_FEE,
+            "customer_total": grand_total,
+            "hhc_required_amount": hhc_cost_check["required_amount"],
+            "source": "hhc_checkout_preview",
+        }
+        supabase.table("orders").update({
+            "cost_snapshot": snapshot,
+            "supplier_charge_total": hhc_cost_check["required_amount"],
+            "cost_snapshot_at": datetime.now(timezone.utc).isoformat(),
+        }).eq("request_id", request_id).is_("cost_snapshot", "null").execute()
+    except Exception as error:
+        logger.error("cost snapshot not saved err=%s", type(error).__name__)
 
 
 def save_supabase_order_total(
@@ -2110,3 +2177,19 @@ async def order_sync_loop():
 async def start_order_sync():
     if env_flag("ORDER_SYNC_ENABLED"):
         asyncio.create_task(order_sync_loop())
+
+
+# Admin API: every route authorizes server-side (see admin.require_admin). Imported last because
+# admin.py reuses helpers defined above.
+import admin  # noqa: E402
+
+app.include_router(admin.router)
+
+
+@app.middleware("http")
+async def admin_no_store(request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/admin"):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return response

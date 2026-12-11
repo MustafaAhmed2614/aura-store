@@ -32,6 +32,20 @@ const FAQ = lazy(() => import('./pages/FAQ'));
 const Policy = lazy(() => import('./pages/Policy'));
 const NotFound = lazy(() => import('./pages/NotFound'));
 
+// Admin area: its own layout; every API call is authorized server-side.
+const AdminGuard = lazy(() => import('./admin/AdminGuard'));
+const AdminLayout = lazy(() => import('./admin/AdminLayout'));
+const AdminDashboard = lazy(() => import('./admin/pages/Dashboard'));
+const AdminOrders = lazy(() => import('./admin/pages/Orders'));
+const AdminOrderDetail = lazy(() => import('./admin/pages/OrderDetail'));
+const AdminUncertain = lazy(() => import('./admin/pages/Uncertain'));
+const AdminCancellations = lazy(() => import('./admin/pages/Cancellations'));
+const AdminProducts = lazy(() => import('./admin/pages/Products'));
+const AdminCustomers = lazy(() => import('./admin/pages/Customers').then((m) => ({ default: m.Customers })));
+const AdminCustomerDetail = lazy(() => import('./admin/pages/Customers').then((m) => ({ default: m.CustomerDetail })));
+const AdminReports = lazy(() => import('./admin/pages/Reports'));
+const AdminSettings = lazy(() => import('./admin/pages/Settings'));
+
 const guard = (element) => <RequireAuth>{element}</RequireAuth>;
 
 export default function App() {
@@ -48,6 +62,19 @@ export default function App() {
                     <CheckoutProvider>
                       <Suspense fallback={<PageSkeleton />}>
                         <Routes>
+                          <Route path="admin" element={<AdminGuard><AdminLayout /></AdminGuard>}>
+                            <Route index element={<AdminDashboard />} />
+                            <Route path="orders" element={<AdminOrders />} />
+                            <Route path="orders/:id" element={<AdminOrderDetail />} />
+                            <Route path="uncertain" element={<AdminUncertain />} />
+                            <Route path="cancellations" element={<AdminCancellations />} />
+                            <Route path="products" element={<AdminProducts />} />
+                            <Route path="customers" element={<AdminCustomers />} />
+                            <Route path="customers/:key" element={<AdminCustomerDetail />} />
+                            <Route path="reports" element={<AdminReports />} />
+                            <Route path="settings" element={<AdminSettings />} />
+                            <Route path="*" element={<AdminDashboard />} />
+                          </Route>
                           <Route element={<MainLayout />}>
                             <Route index element={<Home />} />
                             <Route path="shop" element={<Shop />} />

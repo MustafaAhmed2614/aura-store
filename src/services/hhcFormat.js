@@ -18,7 +18,9 @@ export function formatHhcProducts(allProducts) {
       Number(item.quantity) > 0 &&
       Number(item.stockStatus) === 1 &&
       String(item.product_status).toLowerCase() === 'publish' &&
-      !excludedProductIds.has(Number(item.id))
+      // `bz` is attached by the backend (admin overrides + legacy defaults) and is authoritative.
+      // The hard-coded lists below remain only as the fallback for a backend that does not send it.
+      (item.bz ? true : !excludedProductIds.has(Number(item.id)))
     )
     .map(item => {
       let categories = item.categories;
@@ -32,7 +34,7 @@ export function formatHhcProducts(allProducts) {
       }
 
       const category =
-        customCategories[item.id] ||
+        (item.bz ? item.bz.category : customCategories[item.id]) ||
         (Array.isArray(categories) && categories.length
           ? categories[0]?.name || 'General'
           : 'General');
@@ -41,9 +43,11 @@ export function formatHhcProducts(allProducts) {
         item.salePrice || item.wholesalePrice || item.price || 0
       );
 
-      const price = customPrices[item.id] !== undefined
-        ? customPrices[item.id]
-        : wholesaleCost > 0 ? wholesaleCost + 1000 : 999;
+      const price = item.bz && Number(item.bz.price) > 0
+        ? Number(item.bz.price)
+        : customPrices[item.id] !== undefined
+          ? customPrices[item.id]
+          : wholesaleCost > 0 ? wholesaleCost + 1000 : 999;
 
       const galleries = Array.isArray(item.product_galleries)
         ? item.product_galleries
@@ -64,7 +68,6 @@ export function formatHhcProducts(allProducts) {
         id: item.id,
         name: item.name || item.title || 'Product',
         price,
-        costPrice: wholesaleCost,
         image,
         category,
         description: item.description

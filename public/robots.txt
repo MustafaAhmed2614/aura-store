@@ -3,6 +3,7 @@ Allow: /
 Disallow: /cart
 Disallow: /checkout
 Disallow: /account
+Disallow: /admin
 Disallow: /wishlist
 Disallow: /search
 Disallow: /api/
