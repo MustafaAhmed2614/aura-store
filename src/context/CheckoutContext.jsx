@@ -20,6 +20,7 @@ export function CheckoutProvider({ children }) {
   const [checkoutError, setCheckoutError] = useState('');
   const [cartWarning, setCartWarning] = useState('');
   const orderRequestIdRef = useRef(null);
+  const submittingRef = useRef(false); // blocks double-clicks before React re-renders
 
   const checkoutPayloadKey = JSON.stringify({
     checkout_owner: authUser?.id || 'guest',
@@ -49,7 +50,7 @@ export function CheckoutProvider({ children }) {
   const handlePlaceOrder = async (e) => {
     e.preventDefault();
 
-    if (isSubmitting) return;
+    if (isSubmitting || submittingRef.current) return;
     setCheckoutError('');
 
     if (!formData.name || !formData.phone || !formData.city || !formData.address) {
@@ -70,6 +71,7 @@ export function CheckoutProvider({ children }) {
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
 
     try {
@@ -142,7 +144,12 @@ export function CheckoutProvider({ children }) {
               ? result.message
               : 'Failed to place order.';
 
-        throw new Error(detail);
+        // 503/409 can mean the supplier outcome is uncertain: never invite a second attempt.
+        throw new Error(
+          response.status === 503 || response.status === 409
+            ? `${detail} Please check My Orders before trying again.`
+            : detail
+        );
       }
 
       // Backend has confirmed a real order or a validated test order.
@@ -164,6 +171,7 @@ export function CheckoutProvider({ children }) {
       console.error('Order placement failed:', err);
       setCheckoutError(err.message || 'Failed to place order. Please try again.');
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };

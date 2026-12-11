@@ -23,15 +23,16 @@ export function OrdersProvider({ children }) {
     setState((prev) => ({ ...prev, loading: true, error: '' }));
 
     try {
-      const { data, error } = await supabase
-        .from('orders')
-        .select(
-          'id, user_id, tracking_number, created_at, ' +
-          'status, items, total_amount, payment_method, ' +
-          'customer_address, customer_city'
-        )
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false });
+      const legacy =
+        'id, user_id, tracking_number, created_at, ' +
+        'status, items, total_amount, payment_method, ' +
+        'customer_address, customer_city';
+      const query = (columns) => supabase.from('orders').select(columns).eq('user_id', userId).order('created_at', { ascending: false });
+      let { data, error } = await query(
+        legacy + ', hhc_order_id, fulfillment_status, courier_name, supplier_status_text, last_synced_at, cancellation_status'
+      );
+      // Lifecycle columns exist only after the migration is applied: fall back to the original list.
+      if (error) ({ data, error } = await query(legacy));
 
       if (error) throw error;
       ownerRef.current = userId;

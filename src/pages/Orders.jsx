@@ -7,6 +7,7 @@ import PageHeader from '../components/ui/PageHeader';
 import EmptyState from '../components/ui/EmptyState';
 import { useOrders } from '../hooks/useStore';
 import OrderStatus from '../components/OrderStatus';
+import OrderTimeline from '../components/OrderTimeline';
 import { formatDate, orderItems, orderTotal } from '../utils/format';
 
 export default function Orders() {
@@ -42,9 +43,10 @@ export default function Orders() {
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="font-bold">Order #{String(order.id).slice(0, 12)}</p>
-                      <OrderStatus status={order.status} />
+                      <OrderStatus order={order} />
                     </div>
                     <p className="mt-1 text-sm text-forest/70">{formatDate(order.created_at)}</p>
+                    <div className="mt-3"><OrderTimeline order={order} compact /></div>
                     <p className="mt-3 flex justify-between gap-3 border-t border-forest/10 pt-3 text-sm"><span>{count} item(s)</span><strong>{orderTotal(order)}</strong></p>
                   </div>
                   <ChevronRight className="h-5 w-5 shrink-0 text-forest/50 transition group-hover:translate-x-0.5" aria-hidden="true" />

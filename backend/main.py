@@ -2,12 +2,19 @@ from fastapi import FastAPI
 from fastapi import HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+import asyncio
 import hashlib
 import json
+import logging
+import time
+from collections import defaultdict, deque
 import sqlite3
 from decimal import Decimal, InvalidOperation
 from supabase import create_client
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import order_lifecycle as lifecycle
+
+logger = logging.getLogger("bazaar.orders")
 app = FastAPI(title="Bazaar Retail Backend")
 app.add_middleware(
     CORSMiddleware,
@@ -727,29 +734,11 @@ def build_hhc_order_payload(order: OrderRequest, grand_total):
 
 
 def parse_hhc_order_response(response_data: dict):
-    if not isinstance(response_data, dict):
-        raise ValueError("Invalid HHC response format")
+    """Return the HHC order id (str). Raises ValueError when absent, ambiguous or rejected.
 
-    if response_data.get("success") is False:
-        raise ValueError("HHC explicitly rejected the order")
-
-    if response_data.get("status") is False:
-        raise ValueError("HHC explicitly rejected the order")
-
-    # HHC OpenAPI: successful order details are returned
-    # directly, with the order ID in the top-level "id".
-    order_id = response_data.get("id")
-
-    if (
-        isinstance(order_id, bool)
-        or not isinstance(order_id, int)
-        or order_id <= 0
-    ):
-        raise ValueError(
-            "HHC response does not contain a valid order ID"
-        )
-
-    return str(order_id)
+    Handles the order object at top level or nested (data/order/result/orders); see order_lifecycle.
+    """
+    return lifecycle.extract_hhc_order_id(response_data)
 
 
 def is_hhc_live_submission_enabled() -> bool:
@@ -843,28 +832,27 @@ async def execute_hhc_submission_with_tracking(
     """
     Submit once and track the outcome in Supabase.
 
-    PRECONDITION:
-    The order must already be atomically claimed
-    and have status 'submitting'.
-
-    This function can place a REAL HHC order
-    when live submission is enabled.
+    PRECONDITION: the order is already atomically claimed ('submitting').
+    NEVER retries: any unclear outcome marks the order uncertain for verification.
+    Logs contain only the request id, the supplier id and response SHAPE (no values / PII).
     """
 
     if not is_hhc_live_submission_enabled():
         raise RuntimeError("HHC live orders are disabled")
 
-    try:
-        response_data = await execute_hhc_submission(order_payload)
-    except (httpx.RequestError, httpx.HTTPStatusError):
-        marked = mark_supabase_submission_unknown(
-            request_id,
-            payload_hash
-        )
-        if not marked:
+    def mark_uncertain(reason: str):
+        logger.error("HHC submission uncertain request=%s reason=%s", request_id, reason)
+        if not mark_supabase_submission_unknown(request_id, payload_hash):
+            logger.critical("Could not mark order uncertain request=%s", request_id)
             raise RuntimeError(
                 "HHC outcome uncertain and Supabase status update failed"
             )
+
+    try:
+        response_data = await execute_hhc_submission(order_payload)
+    except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as error:
+        # Timeouts, network errors, non-2xx and invalid JSON: the order may or may not exist.
+        mark_uncertain(type(error).__name__)
         raise HTTPException(
             status_code=503,
             detail=(
@@ -875,31 +863,38 @@ async def execute_hhc_submission_with_tracking(
 
     try:
         hhc_order_id = parse_hhc_order_response(response_data)
-    except (ValueError, TypeError):
-        marked = mark_supabase_submission_unknown(
-            request_id,
-            payload_hash
+    except (ValueError, TypeError) as error:
+        mark_uncertain(
+            f"unparsed_response:{error} shape="
+            f"{json.dumps(lifecycle.shape_of(response_data))[:600]}"
         )
-        if not marked:
-            raise RuntimeError(
-                "HHC response unclear and Supabase status update failed"
-            )
         raise HTTPException(
             status_code=503,
             detail="HHC response unclear. Order requires manual verification."
         )
 
-    saved = save_supabase_hhc_order_id(
-        request_id,
-        payload_hash,
-        hhc_order_id
-    )
+    try:
+        saved = save_supabase_hhc_order_id(request_id, payload_hash, hhc_order_id)
+    except Exception as error:
+        logger.error("Saving supplier id failed request=%s err=%s", request_id, type(error).__name__)
+        saved = False
 
     if not saved:
-        raise RuntimeError(
-            "HHC order may have been created but confirmation could not be saved"
+        # The supplier order exists. Keep its id in the log so it can be linked manually.
+        logger.critical(
+            "HHC order created id=%s request=%s but confirmation was not saved",
+            hhc_order_id, request_id
+        )
+        try:
+            mark_supabase_submission_unknown(request_id, payload_hash)
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=503,
+            detail="Your order was received and is being verified. Please do not place it again."
         )
 
+    logger.info("HHC order confirmed id=%s request=%s", hhc_order_id, request_id)
     return {
         "success": True,
         "hhc_order_id": hhc_order_id
@@ -1818,3 +1813,300 @@ def update_supabase_order_status(
 
 
 
+
+
+# ---------------------------------------------------------------------------
+# Order lifecycle: cancellation requests, status refresh, bounded supplier sync.
+# Feature flags (all default OFF): ORDER_CANCEL_REQUESTS_ENABLED, ORDER_SYNC_ENABLED,
+# ORDER_AUTO_RECONCILE_ENABLED. None of this ever creates or mutates a supplier order:
+# HHC exposes no documented cancel endpoint, so supplier cancellations stay REQUESTS.
+# ---------------------------------------------------------------------------
+
+def env_flag(name: str) -> bool:
+    return os.getenv(name, "false").strip().lower() == "true"
+
+
+HHC_ORDERS_URL = "https://api.hhcdropshipping.com/api/dropshipper/open/orders"
+SYNC_MAX_PAGES = int(os.getenv("ORDER_SYNC_MAX_PAGES", "5"))
+REFRESH_COOLDOWN_SECONDS = 30
+
+_rate_hits = defaultdict(deque)
+_sync_lock = asyncio.Lock()
+
+
+def rate_limited(key: str, limit: int, window_seconds: int) -> bool:
+    """In-memory sliding window. Enough for a single 512 MB worker; resets on restart."""
+    now = time.monotonic()
+    hits = _rate_hits[key]
+    while hits and now - hits[0] > window_seconds:
+        hits.popleft()
+    if len(hits) >= limit:
+        return True
+    hits.append(now)
+    return False
+
+
+def require_customer(authorization: str | None):
+    customer = get_order_customer(authorization)
+    if customer is None:
+        raise HTTPException(status_code=401, detail="Please sign in.")
+    return customer
+
+
+def load_owned_order(order_id: str, user_id: str):
+    """Ownership is enforced in the query itself; other customers' orders look like 404."""
+    result = (
+        supabase.table("orders")
+        .select("*")
+        .eq("id", order_id)
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
+    return result.data[0] if result.data else None
+
+
+def add_status_history(order_id, source, from_status, to_status, supplier_text=None, note=None):
+    try:
+        supabase.table("order_status_history").insert({
+            "order_id": order_id, "source": source,
+            "from_status": from_status, "to_status": to_status,
+            "supplier_status_text": supplier_text, "note": note,
+        }).execute()
+    except Exception as error:
+        logger.error("status history insert failed order=%s err=%s", order_id, type(error).__name__)
+
+
+@app.get("/api/order-features")
+def order_features():
+    return {
+        "cancel_requests": env_flag("ORDER_CANCEL_REQUESTS_ENABLED"),
+        "status_refresh": env_flag("ORDER_SYNC_ENABLED"),
+    }
+
+
+class CancelRequest(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+
+
+@app.post("/api/orders/{order_id}/cancel-request")
+def request_order_cancellation(
+    order_id: str,
+    body: CancelRequest,
+    authorization: str | None = Header(default=None)
+):
+    customer = require_customer(authorization)
+
+    if not env_flag("ORDER_CANCEL_REQUESTS_ENABLED"):
+        raise HTTPException(status_code=503, detail="Order cancellation is not available yet.")
+
+    if rate_limited(f"cancel:{customer.id}", 5, 3600):
+        raise HTTPException(status_code=429, detail="Too many requests. Please try again later.")
+
+    order = load_owned_order(order_id, str(customer.id))
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found.")
+
+    allowed, mode, reason = lifecycle.cancel_eligibility(order)
+    if not allowed:
+        raise HTTPException(status_code=409, detail=reason)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    cleaned_reason = body.reason.strip()
+
+    if mode == "local":
+        # Never reached the supplier: cancel locally. Atomic against the submission claim
+        # (which flips pending -> submitting), so only one of the two can win.
+        result = (
+            supabase.table("orders")
+            .update({
+                "status": "cancelled", "fulfillment_status": "cancelled",
+                "cancellation_reason": cleaned_reason, "cancellation_requested_at": now_iso,
+            })
+            .eq("id", order_id).eq("user_id", str(customer.id))
+            .eq("status", "pending").is_("hhc_order_id", "null")
+            .execute()
+        )
+        if not result.data:
+            raise HTTPException(status_code=409, detail="This order can no longer be cancelled.")
+        add_status_history(order_id, "customer", order.get("fulfillment_status"), "cancelled", note="Cancelled by customer before supplier submission")
+        return {"success": True, "mode": "cancelled"}
+
+    # Supplier order exists: record a REQUEST only. Duplicate requests are blocked atomically.
+    result = (
+        supabase.table("orders")
+        .update({
+            "cancellation_status": "requested",
+            "cancellation_reason": cleaned_reason,
+            "cancellation_requested_at": now_iso,
+        })
+        .eq("id", order_id).eq("user_id", str(customer.id))
+        .is_("cancellation_status", "null")
+        .execute()
+    )
+    if not result.data:
+        raise HTTPException(status_code=409, detail="A cancellation request is already pending.")
+    add_status_history(order_id, "customer", order.get("fulfillment_status"), "cancellation_requested", note="Customer requested cancellation")
+    return {"success": True, "mode": "requested"}
+
+
+async def fetch_hhc_orders_by_id(wanted: set, max_pages: int = SYNC_MAX_PAGES) -> dict:
+    """READ ONLY. Walks the newest HHC order pages until every wanted id is found or pages run out."""
+    if not HHC_API_KEY:
+        raise RuntimeError("HHC API key is missing")
+    headers = {
+        "Accept": "application/json",
+        "app-key": HHC_API_KEY,
+        "User-Agent": "BazaarRetail-Backend/1.0",
+    }
+    found = {}
+    async with httpx.AsyncClient(timeout=20) as client:
+        for page in range(1, max_pages + 1):
+            response = await client.get(HHC_ORDERS_URL, headers=headers, params={"page": page})
+            response.raise_for_status()
+            data = response.json()
+            rows = data.get("data") if isinstance(data, dict) else None
+            if not isinstance(rows, list) or not rows:
+                break
+            for row in rows:
+                if isinstance(row, dict) and row.get("id") in wanted:
+                    found[row["id"]] = row
+            per_page = int(data.get("per_page") or 0)
+            total = int(data.get("total") or 0)
+            if wanted <= set(found) or (per_page and page * per_page >= total):
+                break
+    return found
+
+
+def apply_supplier_row(order: dict, hhc_row: dict):
+    """Write one order's supplier status, tracking and history. Service-role only."""
+    updates, note, shipments = lifecycle.sync_changes(order, hhc_row)
+    changed = updates["fulfillment_status"] != order.get("fulfillment_status")
+    now = datetime.now(timezone.utc)
+    delay = lifecycle.next_sync_delay_seconds(int(order.get("sync_attempts") or 0), changed)
+    updates.update({
+        "last_synced_at": now.isoformat(),
+        "sync_attempts": 0 if changed else int(order.get("sync_attempts") or 0) + 1,
+        "next_sync_at": (now + timedelta(seconds=delay)).isoformat(),
+    })
+    if order.get("cancellation_status") == "requested":
+        if updates["fulfillment_status"] == "cancelled":
+            updates["cancellation_status"] = "completed"
+        elif updates["fulfillment_status"] in ("shipped", "out_for_delivery", "delivered"):
+            updates["cancellation_status"] = "rejected"
+    supabase.table("orders").update(updates).eq("id", order["id"]).execute()
+    if changed or note:
+        add_status_history(order["id"], "supplier_sync", order.get("fulfillment_status"), updates["fulfillment_status"], updates["supplier_status_text"], note)
+    if shipments:
+        supabase.table("order_shipments").delete().eq("order_id", order["id"]).execute()
+        supabase.table("order_shipments").insert([{**s, "order_id": order["id"]} for s in shipments]).execute()
+    return updates
+
+
+def mark_not_found(order: dict):
+    """Supplier row not seen in the bounded page window: back off, never change the status."""
+    attempts = int(order.get("sync_attempts") or 0) + 1
+    delay = lifecycle.next_sync_delay_seconds(attempts, False)
+    supabase.table("orders").update({
+        "sync_attempts": attempts,
+        "next_sync_at": (datetime.now(timezone.utc) + timedelta(seconds=delay)).isoformat(),
+    }).eq("id", order["id"]).execute()
+
+
+async def sync_orders(orders: list) -> int:
+    """Sync the given local orders. Returns how many were matched. Caller holds the sync lock."""
+    wanted = {int(o["hhc_order_id"]) for o in orders if str(o.get("hhc_order_id") or "").isdigit()}
+    if not wanted:
+        return 0
+    found = await fetch_hhc_orders_by_id(wanted)
+    matched = 0
+    for order in orders:
+        key = int(order["hhc_order_id"]) if str(order.get("hhc_order_id") or "").isdigit() else None
+        if key in found:
+            await asyncio.to_thread(apply_supplier_row, order, found[key])
+            matched += 1
+        elif key is not None:
+            await asyncio.to_thread(mark_not_found, order)
+    return matched
+
+
+@app.post("/api/orders/{order_id}/refresh")
+async def refresh_order_status(order_id: str, authorization: str | None = Header(default=None)):
+    customer = require_customer(authorization)
+
+    if not env_flag("ORDER_SYNC_ENABLED"):
+        raise HTTPException(status_code=503, detail="Status refresh is not available yet.")
+
+    if rate_limited(f"refresh:{customer.id}", 6, 60):
+        raise HTTPException(status_code=429, detail="Please wait a moment before refreshing again.")
+
+    order = load_owned_order(order_id, str(customer.id))
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found.")
+    if not order.get("hhc_order_id"):
+        return {"refreshed": False, "reason": "not_submitted"}
+
+    last = order.get("last_synced_at")
+    if last:
+        try:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(str(last).replace("Z", "+00:00"))).total_seconds()
+            if age < REFRESH_COOLDOWN_SECONDS:
+                return {"refreshed": False, "reason": "recently_updated"}
+        except ValueError:
+            pass
+
+    if _sync_lock.locked():
+        return {"refreshed": False, "reason": "sync_in_progress"}
+
+    async with _sync_lock:
+        try:
+            matched = await sync_orders([order])
+        except (httpx.HTTPError, ValueError, RuntimeError) as error:
+            logger.error("manual refresh failed order=%s err=%s", order_id, type(error).__name__)
+            raise HTTPException(status_code=502, detail="Could not reach the supplier. Please try again later.")
+    return {"refreshed": bool(matched), "reason": None if matched else "not_found_at_supplier"}
+
+
+TERMINAL_LIST = "(" + ",".join(sorted(lifecycle.TERMINAL)) + ")"
+
+
+async def run_sync_job() -> int:
+    """One bounded pass over active orders. Never overlaps (process lock + database lease)."""
+    if _sync_lock.locked():
+        return 0
+    async with _sync_lock:
+        lease = await asyncio.to_thread(
+            lambda: supabase.rpc("acquire_job_lease", {"p_name": "order_sync", "p_seconds": 600}).execute().data
+        )
+        if lease is not True:
+            return 0
+        now_iso = datetime.now(timezone.utc).isoformat()
+        rows = await asyncio.to_thread(lambda: (
+            supabase.table("orders").select("*")
+            .eq("status", "submitted").not_.is_("hhc_order_id", "null")
+            .or_(f"fulfillment_status.is.null,fulfillment_status.not.in.{TERMINAL_LIST}")
+            .order("created_at", desc=True).limit(200).execute().data
+        ))
+        due = [r for r in rows if not r.get("next_sync_at") or r["next_sync_at"] <= now_iso][:100]
+        try:
+            return await sync_orders(due) if due else 0
+        finally:
+            await asyncio.to_thread(lambda: supabase.rpc("release_job_lease", {"p_name": "order_sync"}).execute())
+
+
+async def order_sync_loop():
+    interval = max(300, int(os.getenv("ORDER_SYNC_INTERVAL_SECONDS", "900")))
+    await asyncio.sleep(30)
+    while True:
+        try:
+            matched = await run_sync_job()
+            logger.info("order sync pass complete matched=%s", matched)
+        except Exception as error:  # keep the loop alive; log the type only
+            logger.error("order sync pass failed err=%s", type(error).__name__)
+        await asyncio.sleep(interval)
+
+
+@app.on_event("startup")
+async def start_order_sync():
+    if env_flag("ORDER_SYNC_ENABLED"):
+        asyncio.create_task(order_sync_loop())

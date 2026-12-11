@@ -1,10 +1,7 @@
-import { orderStatusLabel } from '../utils/format';
+import { lifecycleStatus } from '../utils/lifecycle';
 
-export default function OrderStatus({ status }) {
-  const test = status === 'validated_test';
-  return (
-    <span className={`rounded-full px-3 py-1 text-xs font-bold capitalize ${test ? 'bg-amber-100 text-amber-900' : 'bg-forest/10 text-forest'}`}>
-      {orderStatusLabel(status)}
-    </span>
-  );
+// Pass `order` for the full lifecycle badge (supplier status, cancellation, verification).
+export default function OrderStatus({ order }) {
+  const { label, tone } = lifecycleStatus(order);
+  return <span className={`rounded-full px-3 py-1 text-xs font-bold ${tone}`}>{label}</span>;
 }
