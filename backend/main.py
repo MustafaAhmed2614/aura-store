@@ -16,6 +16,7 @@ app.add_middleware(
         "http://127.0.0.1:5173",
         "https://bazaarretail.com",
         "https://www.bazaarretail.com",
+        "https://aura-store-429c3n5x5-mustafa-5eca.vercel.app",
     ],
     allow_credentials=False,
     allow_methods=["GET", "POST"],
