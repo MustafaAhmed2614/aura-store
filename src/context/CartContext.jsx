@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CartContext } from './contexts';
 import { supabase } from '../services/supabase';
 import { useAuth, useToast } from '../hooks/useStore';
+import { isLive } from '../utils/sale';
 
 // BAZAAR_USER_CART_SYNC_V1 (logic unchanged from App.jsx)
 const GUEST_CART_KEY = 'bazaar_guest_cart';
@@ -261,6 +262,17 @@ export function CartProvider({ children }) {
     );
   };
 
+  // Price-only refresh from the catalog / server (never touches quantities or membership).
+  // `updates` maps product id -> { price, originalPrice, discountPercent, saleEndsAt }.
+  const syncPrices = (updates) => {
+    const differs = (item, u) => ['price', 'originalPrice', 'discountPercent', 'saleEndsAt'].some((k) => (item[k] ?? null) !== (u[k] ?? null));
+    if (!cartRef.current.some((item) => updates[String(item.id)] && differs(item, updates[String(item.id)]))) return;
+    changeCart((prev) => prev.map((item) => {
+      const u = updates[String(item.id)];
+      return u && differs(item, u) ? { ...item, price: u.price, originalPrice: u.originalPrice ?? null, discountPercent: u.discountPercent ?? 0, saleEndsAt: u.saleEndsAt ?? null } : item;
+    }));
+  };
+
   const removeFromCart = (id) =>
     changeCart((prevCart) => prevCart.filter((item) => String(item.id) !== String(id)));
 
@@ -268,12 +280,13 @@ export function CartProvider({ children }) {
   const subtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const shippingFee = subtotal === 0 ? 0 : 250;
   const grandTotal = subtotal + shippingFee;
+  const totalSavings = cart.reduce((sum, item) => sum + (isLive(item) ? (item.originalPrice - item.price) * item.quantity : 0), 0);
   const itemCount = cart.reduce((total, item) => total + (item.quantity || 1), 0);
 
   return (
     <CartContext.Provider
       value={{
-        cart, cartReady, itemCount, subtotal, shippingFee, grandTotal,
+        cart, cartReady, itemCount, subtotal, shippingFee, grandTotal, totalSavings, syncPrices,
         addToCart, updateQuantity, removeFromCart,
         clearCartAfterOrder, getCheckoutState
       }}

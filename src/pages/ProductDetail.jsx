@@ -9,6 +9,7 @@ import SafeImage from '../components/ui/SafeImage';
 import QuantityStepper from '../components/ui/QuantityStepper';
 import WishlistButton from '../components/ui/WishlistButton';
 import ProductGrid from '../components/ProductGrid';
+import PriceTag from '../components/PriceTag';
 import { useCart, useProducts } from '../hooks/useStore';
 import { formatPKR, slugify } from '../utils/format';
 import { breadcrumbLd, categoryPath, productIdFromParam, productLd, productPath } from '../utils/seo';
@@ -110,7 +111,7 @@ function Detail({ product }) {
           <h1 className="mt-2 font-serif text-2xl font-semibold leading-tight tracking-tight sm:text-4xl">{product.name}</h1>
 
           <div className="mt-4 flex flex-wrap items-center gap-3">
-            <span className="text-3xl font-extrabold tracking-tight">{formatPKR(product.price)}</span>
+            <PriceTag product={product} size="lg" showSavings showCountdown />
             <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${stock.low ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-900'}`}>
               <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${stock.low ? 'bg-amber-600' : 'bg-emerald-600'}`} /> {stock.long}
             </span>

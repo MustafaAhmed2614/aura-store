@@ -55,6 +55,18 @@ export function breadcrumbLd(items, currentPath) {
   };
 }
 
+// Offer price/validity. Live storefront products carry the current (sale) price; SEO snapshots carry the regular
+// price plus salePrice/saleEndsAt, which only applies while it is still in the future.
+function offerPricing(product) {
+  const end = product.saleEndsAt ? Date.parse(product.saleEndsAt) : NaN;
+  const valid = Number.isFinite(end) && end > Date.now();
+  if (product.salePrice && valid) return { price: product.salePrice, priceValidUntil: product.saleEndsAt };
+  if (product.originalPrice && product.originalPrice > product.price && (!product.saleEndsAt || valid)) {
+    return { price: product.price, ...(valid ? { priceValidUntil: product.saleEndsAt } : {}) };
+  }
+  return { price: product.originalPrice || product.price };
+}
+
 // Only real catalog data: name, description, image, selling price (PKR) and stock-derived availability.
 export function productLd(product, description) {
   const image = [product.image, ...(product.gallery || [])].filter(Boolean);
@@ -70,7 +82,7 @@ export function productLd(product, description) {
       '@type': 'Offer',
       url: abs(productPath(product)),
       priceCurrency: 'PKR',
-      price: String(product.price),
+      ...Object.fromEntries(Object.entries(offerPricing(product)).map(([k, v]) => [k, String(v)])),
       availability: Number(product.stockQuantity) > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
       itemCondition: 'https://schema.org/NewCondition',
     },

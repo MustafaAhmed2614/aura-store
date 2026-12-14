@@ -6,6 +6,7 @@ import {
 } from '../services/productService';
 import { fetchCatalogCategories } from '../services/catalogService';
 import { slugify } from '../utils/format';
+import { expireAll, nextExpiry } from '../utils/sale';
 
 // One shared first-page request for the whole session (also survives
 // React StrictMode's double-mount in development).
@@ -42,6 +43,17 @@ export function ProductsProvider({ children }) {
     productsRef.current = list;
     setProducts(list);
   }, []);
+
+  // A sale that ends while the page is open reverts to the regular price on its own (no refetch needed).
+  const saleWait = nextExpiry(products);
+  useEffect(() => {
+    if (saleWait == null) return undefined;
+    const id = setTimeout(() => {
+      const next = expireAll(productsRef.current);
+      if (next !== productsRef.current) applyProducts(next);
+    }, saleWait);
+    return () => clearTimeout(id);
+  }, [saleWait, products, applyProducts]);
 
   const applyHasMore = useCallback((value) => {
     hasMoreRef.current = value;

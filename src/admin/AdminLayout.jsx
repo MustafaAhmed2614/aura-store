@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { NavLink, Outlet, Link } from 'react-router-dom';
-import { LayoutDashboard, PackageSearch, ShoppingBag, XCircle, AlertTriangle, Users, BarChart3, Settings, Menu, X, Store } from 'lucide-react';
+import { LayoutDashboard, PackageSearch, ShoppingBag, XCircle, AlertTriangle, Users, BarChart3, Settings, Menu, X, Store, Tag } from 'lucide-react';
 import Overlay from '../components/ui/Overlay';
 import NotificationBell from './NotificationBell';
 import { useAdmin } from './context';
@@ -11,6 +11,7 @@ const NAV = [
   { to: '/admin/uncertain', label: 'Uncertain', icon: AlertTriangle },
   { to: '/admin/cancellations', label: 'Cancellations', icon: XCircle },
   { to: '/admin/products', label: 'Products', icon: PackageSearch },
+  { to: '/admin/promotions', label: 'Promotions', icon: Tag },
   { to: '/admin/customers', label: 'Customers', icon: Users },
   { to: '/admin/reports', label: 'Reports', icon: BarChart3 },
   { to: '/admin/settings', label: 'Settings', icon: Settings },

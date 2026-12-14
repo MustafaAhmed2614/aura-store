@@ -5,7 +5,7 @@ import { productPath } from '../utils/seo';
 import SafeImage from './ui/SafeImage';
 import WishlistButton from './ui/WishlistButton';
 import { useCart } from '../hooks/useStore';
-import { formatPKR } from '../utils/format';
+import PriceTag, { DiscountBadge } from './PriceTag';
 import { stockState } from '../utils/product';
 
 function ProductCard({ product }) {
@@ -20,6 +20,7 @@ function ProductCard({ product }) {
           alt={product.name}
           className="h-full w-full p-4 transition-transform duration-500 ease-out group-hover:scale-105"
         />
+        <DiscountBadge product={product} className="absolute left-2.5 top-2.5 z-10" />
         <WishlistButton
           product={product}
           className="absolute right-2.5 top-2.5 z-10 h-9 w-9 rounded-full bg-white/95 shadow-sm hover:bg-white"
@@ -36,8 +37,8 @@ function ProductCard({ product }) {
           </Link>
         </h3>
 
-        <div className="mt-auto flex items-center justify-between gap-2 pt-3">
-          <span className="text-base font-extrabold tracking-tight text-forest sm:text-lg">{formatPKR(product.price)}</span>
+        <div className="mt-auto flex flex-wrap items-end justify-between gap-x-2 gap-y-1 pt-3">
+          <PriceTag product={product} showSavings />
           <span className={`inline-flex items-center gap-1 text-[11px] font-semibold ${stock.low ? 'text-amber-800' : 'text-emerald-800'}`}>
             <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${stock.low ? 'bg-amber-600' : 'bg-emerald-600'}`} />
             {stock.short}

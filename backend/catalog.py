@@ -28,7 +28,7 @@ CONCURRENCY = 3
 DESC_MAX = 1200
 GALLERY_MAX = 5
 CACHE_PATH = os.getenv("CATALOG_CACHE_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "catalog_cache.json"))
-SORTS = ("featured", "price-asc", "price-desc", "name-asc")
+SORTS = ("featured", "price-asc", "price-desc", "name-asc", "discount")
 
 HHC_URL = "https://api.hhcdropshipping.com/api/dropshipper/open/products"
 
@@ -215,24 +215,47 @@ class CatalogIndex:
                 await asyncio.sleep(max(30.0, self._ttl - (time.monotonic() - self.loaded_at)))
 
     # -- reading
-    def _resolved(self, rows):
-        """(item, category, price) for every visible product, in catalog order. Overrides apply at read time."""
+    def _resolved(self, rows, promos=None):
+        """(item, category, price, slug, pos, deal) for every visible product, in catalog order.
+        Overrides and promotions apply at read time; `deal` is None unless a safe promotion applies.
+        The memo is keyed by the catalog, the override snapshot and the PromoSet object, which the
+        PromoCache replaces the moment a promotion starts or ends, so expiry is never served stale."""
         items, memo = self.items, self._memo
-        if memo and memo[0] is items and memo[1] is rows:  # same catalog + same override snapshot
-            return memo[2]
+        if memo and memo[0] is items and memo[1] is rows and memo[2] is promos:
+            return memo[3]
         out = []
         for pos, it in enumerate(items):
             ov = pricing.effective(it[_ID], rows)
             if ov["hidden"]:
                 continue
             cat = ov["category"] or it[_CAT]
-            out.append((it, cat, pricing.selling_price({"id": it[_ID], "salePrice": it[_COST]}, rows), slugify(cat), pos))
-        self._memo = (items, rows, out)
+            regular = pricing.selling_price({"id": it[_ID], "salePrice": it[_COST]}, rows)
+            deal = promos.deal(it[_ID], cat, regular, it[_COST]) if promos else None
+            out.append((it, cat, deal["price"] if deal else regular, slugify(cat), pos, deal))
+        self._memo = (items, rows, promos, out)
         return out
+
+    def targets(self, rows, ids=None, cats=None):
+        """Admin: [(item, category, regular price)] for explicit ids and/or category names (no promotions applied)."""
+        ids, cats = set(ids or ()), {str(c).strip().casefold() for c in (cats or ())}
+        return [(e[0], e[1], e[2]) for e in self._resolved(rows) if e[0][_ID] in ids or e[1].strip().casefold() in cats]
+
+    def sale_summary(self, rows, promos):
+        """Public summary of live deals: count, best percent, soonest end of the best deal, category facets."""
+        deals = [e for e in self._resolved(rows, promos) if e[5]]
+        if not deals:
+            return {"active": False, "count": 0, "max_percent": 0, "ends_at": None, "categories": []}
+        best = max(deals, key=lambda e: (e[5]["percent"], e[5]["savings"]))
+        cats = {}
+        for e in deals:
+            c = cats.setdefault(e[3], [e[1], 0])
+            c[1] += 1
+        return {"active": True, "count": len(deals), "max_percent": best[5]["percent"], "ends_at": best[5]["ends_at"],
+                "categories": [{"name": n, "slug": s, "count": c} for s, (n, c) in sorted(cats.items(), key=lambda kv: -kv[1][1])]}
 
     def categories(self, rows):
         counts, images = {}, {}
-        for it, cat, _, slug, _pos in self._resolved(rows):
+        for it, cat, _, slug, _pos, _deal in self._resolved(rows):
             c = counts.setdefault(slug, [cat, 0])
             c[1] += 1
             if it[_IMG] and slug not in images:
@@ -309,31 +332,40 @@ class CatalogIndex:
         ranked.sort(key=lambda r: (-r[0], len(r[1][0][_NAME])))  # ties: shorter (more specific) name, then catalog order
         return ranked
 
-    def page(self, rows, category=None, sort="featured", page=1, size=PAGE_SIZE, query=""):
-        resolved = [e for e in self._resolved(rows) if not category or e[3] == category]
+    def page(self, rows, category=None, sort="featured", page=1, size=PAGE_SIZE, query="", promos=None, sale_only=False):
+        resolved = [e for e in self._resolved(rows, promos) if (not category or e[3] == category) and (not sale_only or e[5])]
         if query and words(query):
-            ranked = self._rank(resolved, query)
-            matched = [(e[0], e[1], e[2]) for _, e in ranked]
+            matched = [(e[0], e[1], e[2], e[5]) for _, e in self._rank(resolved, query)]
         else:
-            matched = [(e[0], e[1], e[2]) for e in resolved]
+            matched = [(e[0], e[1], e[2], e[5]) for e in resolved]
         if sort == "price-asc":
             matched.sort(key=lambda m: m[2])
         elif sort == "price-desc":
             matched.sort(key=lambda m: -m[2])
         elif sort == "name-asc":
             matched.sort(key=lambda m: m[0][_NAME].casefold())
+        elif sort == "discount":
+            matched.sort(key=lambda m: -(m[3]["percent"] if m[3] else 0))
         total = len(matched)
         start = (page - 1) * size
-        data = [public_item(it, cat, price) for it, cat, price in matched[start:start + size]]
+        data = [public_item(it, cat, price, deal) for it, cat, price, deal in matched[start:start + size]]
         return {"data": data, "page": page, "page_size": size, "total": total, "has_more": start + size < total}
 
 
-def public_item(it, category, price):
+def public_bz(category, price, deal=None):
+    """The authoritative price block the storefront and SEO build read. Never contains supplier cost."""
+    bz = {"price": price, "category": category}
+    if deal:
+        bz.update(original=deal["regular"], percent=deal["percent"], savings=deal["savings"], ends_at=deal["ends_at"])
+    return bz
+
+
+def public_item(it, category, price, deal=None):
     """Same shape the storefront already formats (src/services/hhcFormat.js). No supplier cost."""
     return {
         "id": it[_ID], "name": it[_NAME], "description": it[_DESC], "quantity": it[_QTY], "stockStatus": 1,
         "product_status": "publish", "product_thumbnail": it[_IMG], "product_galleries": list(it[_GAL]),
-        "categories": [{"name": category}], "bz": {"price": price, "category": category},
+        "categories": [{"name": category}], "bz": public_bz(category, price, deal),
     }
 
 

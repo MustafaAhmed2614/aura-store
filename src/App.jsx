@@ -1,4 +1,5 @@
 import { lazy, Suspense } from 'react';
+import PriceSync from './components/PriceSync';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { ToastProvider } from './context/ToastContext';
 import { UIProvider } from './context/UIContext';
@@ -45,6 +46,8 @@ const AdminCustomers = lazy(() => import('./admin/pages/Customers').then((m) => 
 const AdminCustomerDetail = lazy(() => import('./admin/pages/Customers').then((m) => ({ default: m.CustomerDetail })));
 const AdminReports = lazy(() => import('./admin/pages/Reports'));
 const AdminSettings = lazy(() => import('./admin/pages/Settings'));
+const AdminPromotions = lazy(() => import('./admin/pages/Promotions'));
+const Sale = lazy(() => import('./pages/Sale'));
 
 const guard = (element) => <RequireAuth>{element}</RequireAuth>;
 
@@ -60,6 +63,7 @@ export default function App() {
                   <OrdersProvider>
                     <AddressesProvider>
                     <CheckoutProvider>
+                      <PriceSync />
                       <Suspense fallback={<PageSkeleton />}>
                         <Routes>
                           <Route path="admin" element={<AdminGuard><AdminLayout /></AdminGuard>}>
@@ -73,11 +77,13 @@ export default function App() {
                             <Route path="customers/:key" element={<AdminCustomerDetail />} />
                             <Route path="reports" element={<AdminReports />} />
                             <Route path="settings" element={<AdminSettings />} />
+                            <Route path="promotions" element={<AdminPromotions />} />
                             <Route path="*" element={<AdminDashboard />} />
                           </Route>
                           <Route element={<MainLayout />}>
                             <Route index element={<Home />} />
                             <Route path="shop" element={<Shop />} />
+                            <Route path="sale" element={<Sale />} />
                             <Route path="category/:slug" element={<Category />} />
                             <Route path="product/:id" element={<ProductDetail />} />
                             <Route path="search" element={<Search />} />

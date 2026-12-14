@@ -4,6 +4,7 @@ import SafeImage from './ui/SafeImage';
 import QuantityStepper from './ui/QuantityStepper';
 import { useCart } from '../hooks/useStore';
 import { formatPKR } from '../utils/format';
+import { isLive } from '../utils/sale';
 import { productPath } from '../utils/seo';
 
 export default function CartLines({ compact = false }) {
@@ -24,7 +25,11 @@ export default function CartLines({ compact = false }) {
                   <h3 className="line-clamp-2 text-sm font-semibold leading-snug text-forest">
                     <Link to={productPath(item)} className="hover:underline">{item.name}</Link>
                   </h3>
-                  <p className="mt-0.5 text-xs text-forest/70">{formatPKR(item.price)} each</p>
+                  <p className="mt-0.5 text-xs text-forest/70">
+                    {isLive(item) && <s className="mr-1.5 text-forest/50">{formatPKR(item.originalPrice)}</s>}
+                    <span className={isLive(item) ? 'font-bold text-red-800' : ''}>{formatPKR(item.price)}</span> each
+                    {isLive(item) && <span className="ml-1.5 font-bold text-emerald-800">Save {formatPKR((item.originalPrice - item.price) * item.quantity)}</span>}
+                  </p>
                 </div>
                 <button type="button" onClick={() => removeFromCart(item.id)} aria-label={`Remove ${item.name} from cart`} className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-forest/60 transition hover:bg-red-50 hover:text-red-700">
                   <Trash2 className="h-4 w-4" />

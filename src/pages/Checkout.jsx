@@ -9,6 +9,7 @@ import SafeImage from '../components/ui/SafeImage';
 import CartSummary from '../components/CartSummary';
 import { useAddresses, useAuth, useCart, useCheckout, useProducts } from '../hooks/useStore';
 import { formatPKR } from '../utils/format';
+import { isLive } from '../utils/sale';
 
 const field = 'w-full rounded-xl border border-forest/20 bg-white px-3.5 py-3 text-sm text-forest outline-none transition focus:border-gold focus:ring-2 focus:ring-gold/25';
 
@@ -208,6 +209,17 @@ export default function Checkout() {
               </div>
             )}
 
+            {co.priceChange && (
+              <div role="alert" className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <p>
+                  Prices changed since you last viewed your cart (a sale started or ended, or a price was updated). Your total was{' '}
+                  <strong>{formatPKR(co.priceChange.oldTotal)}</strong> and is now <strong>{formatPKR(co.priceChange.newTotal)}</strong>.
+                  Review your order summary, then press <strong>Confirm order (COD)</strong> again to confirm. Nothing has been ordered yet.
+                </p>
+              </div>
+            )}
+
             {co.checkoutError && (
               <p role="alert" className="flex items-start gap-2 rounded-xl bg-red-50 p-3 text-sm text-red-800">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /> {co.checkoutError}
@@ -243,9 +255,12 @@ export default function Checkout() {
                   <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg bg-[#faf8f2]"><SafeImage src={item.image} alt="" className="h-full w-full p-1" /></div>
                   <div className="min-w-0 flex-1">
                     <p className="line-clamp-2 text-sm font-medium leading-snug">{item.name}</p>
-                    <p className="text-xs text-forest/70">Qty {item.quantity}</p>
+                    <p className="text-xs text-forest/70">Qty {item.quantity}{isLive(item) && <span className="ml-1.5 font-bold text-emerald-800">Saving {formatPKR((item.originalPrice - item.price) * item.quantity)}</span>}</p>
                   </div>
-                  <span className="text-sm font-bold">{formatPKR(item.price * item.quantity)}</span>
+                  <span className="text-right text-sm font-bold">
+                    {isLive(item) && <s className="mr-1.5 text-xs font-medium text-forest/50">{formatPKR(item.originalPrice * item.quantity)}</s>}
+                    {formatPKR(item.price * item.quantity)}
+                  </span>
                 </li>
               ))}
             </ul>

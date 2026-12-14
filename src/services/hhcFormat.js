@@ -49,6 +49,12 @@ export function formatHhcProducts(allProducts) {
           ? customPrices[item.id]
           : wholesaleCost > 0 ? wholesaleCost + 1000 : 999;
 
+      // Genuine sale data from the backend resolver (only present while a safe promotion is live).
+      const onSale = Boolean(item.bz && Number(item.bz.original) > price && item.bz.ends_at !== undefined);
+      const sale = onSale
+        ? { originalPrice: Number(item.bz.original), discountPercent: Number(item.bz.percent) || 0, saleEndsAt: item.bz.ends_at || null }
+        : { originalPrice: null, discountPercent: 0, saleEndsAt: null };
+
       const galleries = Array.isArray(item.product_galleries)
         ? item.product_galleries
             .map(g => (typeof g === 'string' ? g : g?.url || g?.image || g?.src || g?.original_url))
@@ -68,6 +74,7 @@ export function formatHhcProducts(allProducts) {
         id: item.id,
         name: item.name || item.title || 'Product',
         price,
+        ...sale,
         image,
         category,
         description: item.description

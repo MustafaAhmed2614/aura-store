@@ -9,7 +9,7 @@ import { POLICY_VERSION } from '../content/policies';
 // the form and the request id survive navigation between pages.
 export function CheckoutProvider({ children }) {
   const { authUser } = useAuth();
-  const { cart, getCheckoutState, clearCartAfterOrder } = useCart();
+  const { cart, grandTotal, syncPrices, getCheckoutState, clearCartAfterOrder } = useCart();
 
   const [formData, setFormData] = useState({ name: '', phone: '', city: '', address: '' });
   const [orderSubmitted, setOrderSubmitted] = useState(false);
@@ -19,6 +19,8 @@ export function CheckoutProvider({ children }) {
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
   const [cartWarning, setCartWarning] = useState('');
+  // Set when the server re-priced the order (sale started/ended, price or availability change).
+  const [priceChange, setPriceChange] = useState(null);
   const orderRequestIdRef = useRef(null);
   const submittingRef = useRef(false); // blocks double-clicks before React re-renders
 
@@ -45,6 +47,7 @@ export function CheckoutProvider({ children }) {
     setIsTestOrder(false);
     setCheckoutError('');
     setCartWarning('');
+    setPriceChange(null);
   };
 
   const handlePlaceOrder = async (e) => {
@@ -52,6 +55,7 @@ export function CheckoutProvider({ children }) {
 
     if (isSubmitting || submittingRef.current) return;
     setCheckoutError('');
+    setPriceChange(null);
 
     if (!formData.name || !formData.phone || !formData.city || !formData.address) {
       setCheckoutError('Please complete all delivery fields.');
@@ -116,7 +120,9 @@ export function CheckoutProvider({ children }) {
         shp_type: 1,
         payment_method: 'cod',
         terms_accepted: true,
-        terms_version: POLICY_VERSION
+        terms_version: POLICY_VERSION,
+        // What the customer is looking at. If the server's total differs, nothing is submitted.
+        expected_total: grandTotal
       };
 
       const response = await fetch(
@@ -135,6 +141,19 @@ export function CheckoutProvider({ children }) {
         result.test_mode === true &&
         result.status === 'validated_test' &&
         result.success === false;
+
+      if (response.status === 409 && result.detail?.code === 'price_changed') {
+        // Adopt the server's prices and make the customer confirm the new total (a second press of Place order).
+        const updates = {};
+        for (const line of result.detail.items || []) {
+          const regular = Number(line.regular_price);
+          const unit = Number(line.unit_price);
+          updates[String(line.product_id)] = { price: unit, originalPrice: regular > unit ? regular : null, discountPercent: regular > unit ? Math.floor(((regular - unit) / regular) * 100) : 0, saleEndsAt: null };
+        }
+        syncPrices(updates);
+        setPriceChange({ oldTotal: Number(result.detail.expected_total), newTotal: Number(result.detail.actual_total) });
+        return;
+      }
 
       if (!validatedTestOrder && (!response.ok || result.success !== true)) {
         const detail =
@@ -180,7 +199,7 @@ export function CheckoutProvider({ children }) {
     <CheckoutContext.Provider
       value={{
         formData, setFormData, termsAccepted, setTermsAccepted, orderSubmitted, isTestOrder, isSubmitting,
-        checkoutError, cartWarning, handlePlaceOrder, resetResult
+        checkoutError, cartWarning, priceChange, handlePlaceOrder, resetResult
       }}
     >
       {children}

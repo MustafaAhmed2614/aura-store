@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useProducts } from '../hooks/useStore';
+import { useSaleInfo } from '../hooks/useSaleInfo';
 
 const pill = ({ isActive }) =>
   `block whitespace-nowrap rounded-full px-3.5 py-1.5 text-[13px] font-semibold transition-colors ${isActive ? 'bg-forest text-cream' : 'text-forest/85 hover:bg-cream-deep'}`;
@@ -10,6 +11,7 @@ const pill = ({ isActive }) =>
 export default function CategoryNav() {
   const { categories, loading } = useProducts();
   const { pathname } = useLocation();
+  const sale = useSaleInfo();
   const ref = useRef(null);
   const [edge, setEdge] = useState({ left: false, right: false });
 
@@ -55,6 +57,13 @@ export default function CategoryNav() {
               </button>
             )}
             <ul ref={ref} onScroll={update} className="no-scrollbar flex h-full items-center gap-1 overflow-x-auto scroll-smooth">
+              {sale && (
+                <li className="shrink-0">
+                  <NavLink to="/sale" className={({ isActive }) => `block whitespace-nowrap rounded-full px-3.5 py-1.5 text-[13px] font-extrabold uppercase tracking-wide transition-colors ${isActive ? 'bg-red-800 text-white' : 'bg-red-50 text-red-800 ring-1 ring-red-200 hover:bg-red-100'}`}>
+                    Sale{sale.max_percent ? ` -${sale.max_percent}%` : ''}
+                  </NavLink>
+                </li>
+              )}
               <li className="shrink-0"><NavLink to="/shop" end className={pill}>All products</NavLink></li>
               {categories.map((c) => (
                 <li key={c.slug} className="shrink-0"><NavLink to={`/category/${c.slug}`} className={pill}>{c.name}</NavLink></li>

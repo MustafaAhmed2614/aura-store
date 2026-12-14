@@ -43,6 +43,9 @@ FULFILLMENT_FILTERS = {
 SETTING_RULES = {
     "low_stock_threshold": ("int", 0, 1000, 5),
     "support_note": ("str", 0, 500, ""),
+    # Promotion profit guard (see pricing.PromoSet): minimum PKR profit per unit and fee % of the sale price.
+    "promo_min_profit": ("num", 0, 1_000_000, pricing.DEFAULT_MIN_PROFIT),
+    "promo_fee_percent": ("num", 0, 50, pricing.DEFAULT_FEE_PERCENT),
 }
 
 
@@ -892,6 +895,9 @@ def save_settings(body: SettingsBody, admin: Admin = Depends(require_admin)):
         if kind == "int":
             if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
                 raise HTTPException(status_code=400, detail=f"{key} must be a whole number {lo}-{hi}.")
+        elif kind == "num":
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not lo <= value <= hi:
+                raise HTTPException(status_code=400, detail=f"{key} must be a number {lo}-{hi}.")
         elif not isinstance(value, str) or len(value) > hi:
             raise HTTPException(status_code=400, detail=f"{key} is too long.")
         clean[key] = value
@@ -910,4 +916,6 @@ def save_settings(body: SettingsBody, admin: Admin = Depends(require_admin)):
     if prefs:
         current = (sb.table("admin_users").select("preferences").eq("user_id", admin.id).limit(1).execute().data or [{}])[0].get("preferences") or {}
         sb.table("admin_users").update({"preferences": {**current, **prefs}}).eq("user_id", admin.id).execute()
+    if any(k.startswith("promo_") for k in clean):
+        _m().promo_cache.invalidate()  # profit guard changed: re-evaluate every live promotion on the next request
     return {"ok": True}

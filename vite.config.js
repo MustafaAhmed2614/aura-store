@@ -44,7 +44,9 @@ function prerenderStatic() {
       <link>${esc(SITE_URL + productPath(p))}</link>
       <g:image_link>${esc(p.image)}</g:image_link>
       <g:availability>${Number(p.stockQuantity) > 0 ? 'in_stock' : 'out_of_stock'}</g:availability>
-      <g:price>${Number(p.price).toFixed(2)} PKR</g:price>
+      <g:price>${Number(p.price).toFixed(2)} PKR</g:price>${p.salePrice && p.saleEndsAt ? `
+      <g:sale_price>${Number(p.salePrice).toFixed(2)} PKR</g:sale_price>
+      <g:sale_price_effective_date>${new Date().toISOString().replace(/\.\d+Z$/, 'Z')}/${new Date(p.saleEndsAt).toISOString().replace(/\.\d+Z$/, 'Z')}</g:sale_price_effective_date>` : ''}
       <g:condition>new</g:condition>
       <g:identifier_exists>no</g:identifier_exists>
     </item>`).join('\n')

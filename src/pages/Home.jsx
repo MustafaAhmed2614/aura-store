@@ -3,6 +3,7 @@ import { ArrowRight, Banknote, Headset, RotateCcw, Truck } from 'lucide-react';
 import { organizationLd, websiteLd } from '../utils/seo';
 import { usePageMeta } from '../hooks/usePageMeta';
 import Hero from '../components/Hero';
+import SaleBanner from '../components/SaleBanner';
 import CategoryCard from '../components/CategoryCard';
 import ProductGrid from '../components/ProductGrid';
 import Reveal from '../components/ui/Reveal';
@@ -49,6 +50,7 @@ export default function Home() {
   return (
     <>
       <Hero />
+      <SaleBanner />
 
       <section aria-label="Shopping benefits" className="border-b border-forest/10 bg-white">
         <ul className="page-container grid grid-cols-2 gap-x-4 gap-y-5 py-6 lg:grid-cols-4">

@@ -64,6 +64,8 @@ HHC_API_KEY = os.getenv("HHC_API_KEY")
 
 # Admin-managed visibility / price / category overrides (see pricing.py).
 override_cache = pricing.OverrideCache(lambda: supabase)
+# Sales & promotions (see pricing.PromoSet). Read-only here; admins manage them via admin_promos.py.
+promo_cache = pricing.PromoCache(lambda: supabase)
 
 
 async def get_hhc_checkout_preview(products, destination_city):
@@ -147,6 +149,7 @@ def apply_public_overrides(items):
     STRIP_SUPPLIER_COST=true also removes raw cost fields (deploy the frontend first).
     """
     rows = override_cache.load()
+    promos = promo_cache.current()
     strip = env_flag("STRIP_SUPPLIER_COST")
     out = []
     for item in items if isinstance(items, list) else []:
@@ -158,7 +161,8 @@ def apply_public_overrides(items):
         if ov["hidden"]:
             continue
         item = dict(item)
-        item["bz"] = {"price": pricing.selling_price(item, rows), "category": ov["category"]}
+        res = pricing.resolve_price(item, rows, promos)
+        item["bz"] = catalog.public_bz(ov["category"], res["price"], res["deal"])
         if strip:
             for key in ("salePrice", "wholesalePrice", "price", "costPrice"):
                 item.pop(key, None)
@@ -256,12 +260,15 @@ class OrderRequest(BaseModel):
     # see enforce_terms_acceptance().
     terms_accepted: bool | None = None
     terms_version: str | None = None
+    # Total the customer saw. If the server's total differs (sale started/ended, price or cost changed)
+    # the order is NOT submitted until the customer confirms the new total. Excluded from the payload hash.
+    expected_total: float | None = Field(default=None, ge=0, le=100_000_000)
 
 
 # Policy versions customers may accept. Keep in sync with src/content/policies.js.
 SUPPORTED_POLICY_VERSIONS = {"2026-12-10"}
 # Fields that must not change the order fingerprint, so retries and old orders stay comparable.
-ORDER_HASH_EXCLUDE = {"request_id", "terms_accepted", "terms_version"}
+ORDER_HASH_EXCLUDE = {"request_id", "terms_accepted", "terms_version", "expected_total"}
 
 
 def enforce_terms_acceptance(order: "OrderRequest"):
@@ -1301,7 +1308,8 @@ async def create_order(
     # Always read fresh overrides for checkout so admin price/visibility changes apply immediately.
     try:
         override_rows = override_cache.load(strict=True)
-    except pricing.OverridesUnavailable:
+        promo_set = promo_cache.current(strict=True)
+    except (pricing.OverridesUnavailable, pricing.PromotionsUnavailable):
         # Fail closed: never price or sell from fallback data when overrides cannot be verified.
         # verification_failed is the existing retryable state (same request id can be retried).
         update_supabase_order_status(order.request_id, "verification_failed")
@@ -1366,9 +1374,14 @@ async def create_order(
                 detail=f"Product {item.product_id} is unavailable"
             )
 
-        price = pricing.selling_price(product, override_rows)
+        # Revalidated against the live supplier cost: a sale that would now fall below the profit floor
+        # is not applied, and an expired promotion no longer resolves.
+        resolved = pricing.resolve_price(product, override_rows, promo_set)
+        price = resolved["price"]
         subtotal += price * item.quantity
         snapshot_items.append({
+            "regular_price": resolved["regular"],
+            "promotion_id": resolved["deal"]["promo_id"] if resolved["deal"] else None,
             "product_id": item.product_id,
             "name": str(product.get("name") or product.get("title") or "")[:200],
             "quantity": item.quantity,
@@ -1378,6 +1391,20 @@ async def create_order(
 
    
     grand_total = subtotal + SHIPPING_FEE
+
+    # Price changed since the customer last saw it? Do not submit: ask them to confirm the new total.
+    # verification_failed is the existing retryable state (same request id and payload hash).
+    if order.expected_total is not None and abs(float(order.expected_total) - float(grand_total)) > 0.5:
+        if not update_supabase_order_status(order.request_id, "verification_failed"):
+            raise HTTPException(status_code=500, detail="Unable to record price verification")
+        raise HTTPException(status_code=409, detail={
+            "code": "price_changed",
+            "message": "Prices changed since you last viewed your cart. Please review the new total.",
+            "expected_total": order.expected_total, "actual_total": grand_total,
+            "subtotal": subtotal, "shipping_fee": SHIPPING_FEE,
+            "items": [{"product_id": i["product_id"], "name": i["name"], "quantity": i["quantity"],
+                       "unit_price": i["unit_price"], "regular_price": i["regular_price"]} for i in snapshot_items],
+        })
 
     # Verify HHC checkout charges before accepting the order.
     # This endpoint only previews charges; it does not place an order.
@@ -1391,6 +1418,13 @@ async def create_order(
             hhc_preview,
             grand_total
         )
+
+        # Promotional orders must still earn the configured minimum profit per promoted unit after the
+        # ACTUAL HHC charges (cost + shipping) and configured fees, not merely break even. Unverifiable
+        # or insufficient margin raises ValueError, which blocks the order in the retryable state.
+        promo_units = sum(i["quantity"] for i in snapshot_items if i["promotion_id"])
+        if promo_units:
+            pricing.require_promo_margin(grand_total, hhc_cost_check["required_amount"], promo_units, promo_set)
 
     except (httpx.HTTPStatusError, httpx.RequestError, ValueError) as error:
         # Keep the order in verification_failed status so that
@@ -2198,7 +2232,29 @@ def get_catalog(category: str = "", sort: str = "featured", page: int = 1, q: st
         raise HTTPException(status_code=400, detail="Invalid request")
     if sort not in catalog.SORTS:
         sort = "featured"
-    return catalog_index.page(catalog_rows(), category.strip().lower() or None, sort, page, query=q)
+    return catalog_index.page(catalog_rows(), category.strip().lower() or None, sort, page, query=q, promos=promo_cache.current())
+
+
+@app.get("/api/sale/summary")
+def get_sale_summary():
+    """Banner / nav data: only real, currently safe deals (never supplier cost)."""
+    require_catalog()
+    return {**catalog_index.sale_summary(catalog_rows(), promo_cache.current()), "server_time": datetime.now(timezone.utc).isoformat()}
+
+
+@app.get("/api/sale")
+def get_sale(category: str = "", sort: str = "discount", page: int = 1, q: str = ""):
+    require_catalog()
+    if page < 1 or page > 1000 or len(category) > 120 or len(q) > 100:
+        raise HTTPException(status_code=400, detail="Invalid request")
+    if sort not in catalog.SORTS:
+        sort = "discount"
+    promos = promo_cache.current()
+    rows = catalog_rows()
+    result = catalog_index.page(rows, category.strip().lower() or None, sort, page, query=q, promos=promos, sale_only=True)
+    result["summary"] = catalog_index.sale_summary(rows, promos)
+    result["server_time"] = datetime.now(timezone.utc).isoformat()
+    return result
 
 
 @app.get("/api/catalog/categories")
@@ -2224,6 +2280,10 @@ async def start_order_sync():
 import admin  # noqa: E402
 
 app.include_router(admin.router)
+
+import admin_promos  # noqa: E402
+
+app.include_router(admin_promos.router)
 
 
 @app.middleware("http")
