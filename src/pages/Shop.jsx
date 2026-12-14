@@ -12,6 +12,7 @@ export default function Shop() {
       title="All products"
       filterFn={all}
       filterKey="all"
+      serverCategory=""
     />
   );
 }

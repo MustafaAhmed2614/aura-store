@@ -66,3 +66,5 @@ scripts/testdb/
 .env.testdb.local
 backend/.env.testdb.local
 supabase/test-schema/
+
+backend/catalog_cache.json

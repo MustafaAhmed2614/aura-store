@@ -14,6 +14,7 @@ from supabase import create_client
 from datetime import datetime, timedelta, timezone
 import order_lifecycle as lifecycle
 import pricing
+import catalog
 
 logger = logging.getLogger("bazaar.orders")
 app = FastAPI(title="Bazaar Retail Backend")
@@ -2171,6 +2172,45 @@ async def order_sync_loop():
         except Exception as error:  # keep the loop alive; log the type only
             logger.error("order sync pass failed err=%s", type(error).__name__)
         await asyncio.sleep(interval)
+
+
+# ---- Shared public catalog (server-side category filtering + paging) ----
+catalog_index = catalog.CatalogIndex(fetch_page=lambda n: catalog.hhc_page(HHC_API_KEY, n))
+
+
+def catalog_rows():
+    try:
+        return override_cache.load()
+    except Exception:
+        raise HTTPException(status_code=503, detail="Catalog is temporarily unavailable.")
+
+
+def require_catalog():
+    if not catalog_index.ready:
+        # Cold start: the frontend falls back to the supplier-paged list until this is ready.
+        raise HTTPException(status_code=503, detail="Catalog is warming up.", headers={"Retry-After": "10"})
+
+
+@app.get("/api/catalog")
+def get_catalog(category: str = "", sort: str = "featured", page: int = 1, q: str = ""):
+    require_catalog()
+    if page < 1 or page > 1000 or len(category) > 120 or len(q) > 100:
+        raise HTTPException(status_code=400, detail="Invalid request")
+    if sort not in catalog.SORTS:
+        sort = "featured"
+    return catalog_index.page(catalog_rows(), category.strip().lower() or None, sort, page, query=q)
+
+
+@app.get("/api/catalog/categories")
+def get_catalog_categories():
+    require_catalog()
+    return {"categories": catalog_index.categories(catalog_rows())}
+
+
+@app.on_event("startup")
+async def start_catalog():
+    if HHC_API_KEY and os.getenv("CATALOG_INDEX_ENABLED", "true").strip().lower() != "false":
+        asyncio.create_task(catalog_index.run_forever())
 
 
 @app.on_event("startup")

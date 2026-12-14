@@ -4,6 +4,7 @@ import {
   fetchProductsPage, fetchCities, fetchFallbackProducts,
   readProductCache, writeProductCache
 } from '../services/productService';
+import { fetchCatalogCategories } from '../services/catalogService';
 import { slugify } from '../utils/format';
 
 // One shared first-page request for the whole session (also survives
@@ -20,6 +21,7 @@ function loadFirstPage() {
 }
 
 let citiesRequest = null;
+let categoriesRequest = null;
 
 export function ProductsProvider({ children }) {
   const [products, setProducts] = useState([]);
@@ -27,6 +29,7 @@ export function ProductsProvider({ children }) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  const [serverCategories, setServerCategories] = useState([]);
   const [cities, setCities] = useState([]);
   const [citiesLoading, setCitiesLoading] = useState(false);
 
@@ -88,6 +91,23 @@ export function ProductsProvider({ children }) {
 
     return () => { mounted = false; };
   }, [applyProducts, applyHasMore]);
+
+  // Accurate category list and counts from the backend catalog index (once per session).
+  useEffect(() => {
+    if (!categoriesRequest) {
+      categoriesRequest = fetchCatalogCategories().catch((error) => { categoriesRequest = null; throw error; });
+    }
+    let live = true;
+    categoriesRequest.then((list) => { if (live && list.length) setServerCategories(list); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
+
+  // Products fetched through the server-paged catalog join the shared list (product pages, cart, wishlist).
+  const addProducts = useCallback((list) => {
+    const known = new Set(productsRef.current.map((p) => String(p.id)));
+    const fresh = list.filter((p) => !known.has(String(p.id)));
+    if (fresh.length) applyProducts([...productsRef.current, ...fresh]);
+  }, [applyProducts]);
 
   // Cities are only needed at checkout, so they load on demand (once).
   const loadCities = useCallback(() => {
@@ -166,7 +186,7 @@ export function ProductsProvider({ children }) {
     return product || null;
   }, [fetchMore]);
 
-  const categories = useMemo(() => {
+  const derivedCategories = useMemo(() => {
     const map = new Map();
     for (const product of products) {
       if (!product.category) continue;
@@ -185,11 +205,12 @@ export function ProductsProvider({ children }) {
     }
     return [...map.values()];
   }, [products]);
+  const categories = serverCategories.length ? serverCategories : derivedCategories;
 
   const value = useMemo(() => ({
     products, loading, loadingMore, hasMore, loadError, cities, citiesLoading, categories,
-    loadCities, fetchMore, ensureProduct
-  }), [products, loading, loadingMore, hasMore, loadError, cities, citiesLoading, categories, loadCities, fetchMore, ensureProduct]);
+    loadCities, fetchMore, ensureProduct, addProducts
+  }), [products, loading, loadingMore, hasMore, loadError, cities, citiesLoading, categories, loadCities, fetchMore, ensureProduct, addProducts]);
 
   return <ProductsContext.Provider value={value}>{children}</ProductsContext.Provider>;
 }

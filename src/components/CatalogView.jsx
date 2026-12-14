@@ -14,10 +14,11 @@ import Overlay from './ui/Overlay';
 import { X } from 'lucide-react';
 import { useProducts } from '../hooks/useStore';
 import { useProductList } from '../hooks/useProductList';
+import { useServerCatalog } from '../hooks/useServerCatalog';
 
 /** Shared product listing used by /shop, /category/:slug and /search. */
 export default function CatalogView({
-  breadcrumbs, eyebrow, title, text, filterFn, filterKey,
+  breadcrumbs, eyebrow, title, text, filterFn, filterKey, serverCategory, serverQuery = '',
   emptyTitle = 'No products found',
   emptyText = 'Try adjusting your search or category filter.',
   header
@@ -28,8 +29,20 @@ export default function CatalogView({
   const [params, setParams] = useSearchParams();
   const sortKey = SORTS[params.get('sort')] ? params.get('sort') : 'featured';
 
-  const { filtered, visible, canLoadMore, loadMore, loadingMore, hasMore } =
-    useProductList(filterFn, SORTS[sortKey].fn, `${filterKey}|${sortKey}`);
+  // /shop and /category/:slug page on the server (undefined serverCategory = client-side, e.g. search).
+  const serverMode = serverCategory !== undefined;
+  const server = useServerCatalog(serverMode, serverCategory || '', sortKey, serverQuery);
+  const useServer = serverMode && !server.failed;
+  const legacy = useProductList(filterFn, SORTS[sortKey].fn, `${filterKey}|${sortKey}`, useServer);
+
+  const filtered = useServer ? server.items : legacy.filtered;
+  const visible = useServer ? server.items : legacy.visible;
+  const totalCount = useServer ? server.total : filtered.length;
+  const canLoadMore = useServer ? server.hasMore : legacy.canLoadMore;
+  const loadMore = useServer ? server.loadMore : legacy.loadMore;
+  const loadingMore = useServer ? server.loadingMore : legacy.loadingMore;
+  const hasMore = useServer ? server.hasMore : legacy.hasMore;
+  const searching = useServer ? server.loading : loadingMore;
 
   const onSort = (value) => {
     const next = new URLSearchParams(params);
@@ -55,7 +68,7 @@ export default function CatalogView({
             sort={sortKey}
             onSort={onSort}
             shown={visible.length}
-            total={filtered.length}
+            total={totalCount}
             hasMore={hasMore}
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => setSidebarOpen((v) => !v)}
@@ -63,7 +76,7 @@ export default function CatalogView({
           />
 
 
-          {loading && visible.length === 0 ? (
+          {(loading || searching) && visible.length === 0 ? (
             <ProductGridSkeleton />
           ) : visible.length === 0 ? (
             loadError && categories.length === 0 ? (

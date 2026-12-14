@@ -23,6 +23,7 @@ export default function Category() {
       title={name}
       filterFn={(p) => slugify(p.category) === slug}
       filterKey={`cat:${slug}`}
+      serverCategory={slug}
       activeSlug={slug}
       emptyTitle="No products in this category"
       emptyText="This category has no products right now. Browse the full collection instead."
