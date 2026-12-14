@@ -46,6 +46,7 @@ const AdminCustomers = lazy(() => import('./admin/pages/Customers').then((m) => 
 const AdminCustomerDetail = lazy(() => import('./admin/pages/Customers').then((m) => ({ default: m.CustomerDetail })));
 const AdminReports = lazy(() => import('./admin/pages/Reports'));
 const AdminSettings = lazy(() => import('./admin/pages/Settings'));
+const AdminSmartPricing = lazy(() => import('./admin/pages/SmartPricing'));
 const AdminPromotions = lazy(() => import('./admin/pages/Promotions'));
 const Sale = lazy(() => import('./pages/Sale'));
 
@@ -78,6 +79,7 @@ export default function App() {
                             <Route path="reports" element={<AdminReports />} />
                             <Route path="settings" element={<AdminSettings />} />
                             <Route path="promotions" element={<AdminPromotions />} />
+                            <Route path="smart-pricing" element={<AdminSmartPricing />} />
                             <Route path="*" element={<AdminDashboard />} />
                           </Route>
                           <Route element={<MainLayout />}>

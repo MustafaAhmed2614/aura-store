@@ -37,7 +37,7 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(self.deal([promo()])["price"], 1200)
         self.assertEqual(self.deal([promo(discount_type="fixed", discount_value=250)])["price"], 1250)
         d = self.deal([promo(discount_type="price", discount_value=999)])
-        self.assertEqual((d["price"], d["percent"], d["savings"]), (999, 33, 501))
+        self.assertEqual((d["price"], d["percent"], d["savings"]), (999, 33.4, 501))
 
     def test_expired_scheduled_paused_ended_do_not_apply(self):
         past, future = (NOW - timedelta(minutes=1)).isoformat(), (NOW + timedelta(minutes=1)).isoformat()
@@ -75,6 +75,16 @@ class ResolverTests(unittest.TestCase):
         ov = {9: {"custom_price": 2000}}
         res = pricing.resolve_price({"id": 9, "salePrice": 500, "categories": [{"name": "Home"}]}, ov, pricing.PromoSet([promo()], NOW))
         self.assertEqual((res["regular"], res["price"]), (2000, 1600))
+
+    def test_discount_percent_is_exact_not_truncated(self):
+        # Whole-rupee rounding of the sale price must never turn a configured 10% into 9%.
+        for cost in (333, 477, 521, 999, 1234):
+            regular = cost + 1000
+            d = pricing.PromoSet([promo(discount_value=10)], NOW).deal(9, "Home", regular, cost)
+            self.assertEqual(d["percent"], 10, (cost, d))
+        d = pricing.PromoSet([promo(discount_value=12.5)], NOW).deal(9, "Home", 1500, 500)
+        self.assertEqual((d["price"], d["percent"], d["savings"]), (1313, 12.5, 187))
+        self.assertEqual(pricing.discount_percent(1500, 1200), 20)
 
     def test_valid_until_tracks_next_change(self):
         s = pricing.PromoSet([promo(ends_at=(NOW + timedelta(minutes=5)).isoformat())], NOW)

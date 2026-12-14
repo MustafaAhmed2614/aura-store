@@ -2285,6 +2285,17 @@ import admin_promos  # noqa: E402
 
 app.include_router(admin_promos.router)
 
+import admin_smart  # noqa: E402
+
+app.include_router(admin_smart.router)
+
+
+@app.on_event("startup")
+async def start_smart_pricing_schedule():
+    # Off unless explicitly enabled; even then it only refreshes admin-"watched" products within the daily budget.
+    if env_flag("SMART_PRICING_SCHEDULE"):
+        asyncio.create_task(admin_smart.scheduled_loop())
+
 
 @app.middleware("http")
 async def admin_no_store(request, call_next):

@@ -158,6 +158,12 @@ def discounted_price(promo, regular):
     return float(math.floor(price + 0.5))  # whole rupees
 
 
+def discount_percent(regular, price):
+    """Exact discount to one decimal (a configured 10% stays 10, never 9 through truncation). Whole numbers print without '.0'."""
+    p = round((regular - price) / regular * 100, 1)
+    return int(p) if p == int(p) else p
+
+
 def _norm(name):
     return str(name or "").strip().casefold()
 
@@ -168,6 +174,7 @@ class PromoSet:
     def __init__(self, rows, now, min_profit=DEFAULT_MIN_PROFIT, fee_percent=DEFAULT_FEE_PERCENT):
         self.min_profit, self.fee_percent = min_profit, fee_percent
         self.active, self.valid_until = [], NEVER
+        self.upcoming = []  # active-status promotions that have not started yet
         for r in rows:
             if r.get("status") != "active":
                 continue
@@ -176,6 +183,8 @@ class PromoSet:
                 continue
             if start > now:
                 self.valid_until = min(self.valid_until, start.timestamp())
+                if end is None or end > start:
+                    self.upcoming.append({"ids": set(int(i) for i in r.get("product_ids") or []), "cats": {_norm(c) for c in r.get("categories") or []}, "scope": r["scope_type"]})
                 continue
             if end is not None:
                 if end <= now:
@@ -191,6 +200,14 @@ class PromoSet:
 
     def __bool__(self):
         return bool(self.active)
+
+    def promo_state(self, product_id, category):
+        """'active' | 'scheduled' | None: whether ANY promotion covers the product, regardless of whether its discount is currently safe."""
+        pid, cat = int(product_id), _norm(category)
+        for state, rows in (("active", self.active), ("scheduled", self.upcoming)):
+            if any((p["scope"] == "products" and pid in p["ids"]) or (p["scope"] == "category" and cat in p["cats"]) for p in rows):
+                return state
+        return None
 
     def deal(self, product_id, category, regular, cost):
         """Best safe deal for one product or None. Needs a known supplier cost."""
@@ -208,7 +225,7 @@ class PromoSet:
                 continue
             if best is None or price < best["price"]:
                 best = {"price": price, "regular": regular, "promo_id": p["id"], "ends_at": p["ends_at"],
-                        "savings": regular - price, "percent": int(math.floor((regular - price) / regular * 100))}
+                        "savings": regular - price, "percent": discount_percent(regular, price)}
         return best
 
 

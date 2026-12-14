@@ -148,7 +148,7 @@ export function CheckoutProvider({ children }) {
         for (const line of result.detail.items || []) {
           const regular = Number(line.regular_price);
           const unit = Number(line.unit_price);
-          updates[String(line.product_id)] = { price: unit, originalPrice: regular > unit ? regular : null, discountPercent: regular > unit ? Math.floor(((regular - unit) / regular) * 100) : 0, saleEndsAt: null };
+          updates[String(line.product_id)] = { price: unit, originalPrice: regular > unit ? regular : null, discountPercent: regular > unit ? Math.round(((regular - unit) / regular) * 1000) / 10 : 0, saleEndsAt: null };
         }
         syncPrices(updates);
         setPriceChange({ oldTotal: Number(result.detail.expected_total), newTotal: Number(result.detail.actual_total) });

@@ -107,7 +107,7 @@ def evaluate(fields):
             "supplier_cost": cost or None, "estimated_profit": round(profit, 2) if profit is not None else None,
             "margin_percent": round(profit / sale * 100, 1) if profit is not None and sale > 0 else None,
             "blocked": reason is not None, "reason": reason,
-            "discount_percent": int(math.floor((regular - sale) / regular * 100)) if regular and sale < regular else 0,
+            "discount_percent": pricing.discount_percent(regular, sale) if regular and sale < regular else 0,
         })
     found = {r["id"] for r in out}
     return {

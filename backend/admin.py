@@ -46,6 +46,28 @@ SETTING_RULES = {
     # Promotion profit guard (see pricing.PromoSet): minimum PKR profit per unit and fee % of the sale price.
     "promo_min_profit": ("num", 0, 1_000_000, pricing.DEFAULT_MIN_PROFIT),
     "promo_fee_percent": ("num", 0, 50, pricing.DEFAULT_FEE_PERCENT),
+    # Smart Pricing (see admin_smart.py / market_logic.py). Fees, shipping and profit floors default to None = NOT configured:
+    # the engine flags that instead of assuming zero.
+    "sp_strategy": ("enum", None, ("competitive", "match", "premium"), "competitive"),
+    "sp_offset_percent": ("num", 0, 50, 3),
+    "sp_offset_amount": ("num", 0, 100000, 0),
+    "sp_min_profit": ("num", 0, 1_000_000, None),
+    "sp_min_margin_percent": ("num", 0, 90, None),
+    "sp_fee_percent": ("num", 0, 50, None),
+    "sp_shipping_cost": ("num", 0, 100000, None),
+    "sp_max_change_percent": ("num", 1, 100, 20),
+    "sp_tolerance_percent": ("num", 0, 50, 5),
+    "sp_min_matches": ("int", 1, 20, 3),
+    "sp_min_confidence": ("num", 0.5, 1, 0.75),
+    "sp_cache_ttl_hours": ("int", 1, 720, 72),
+    "sp_batch_size": ("int", 1, 100, 25),
+    "sp_daily_request_limit": ("int", 0, 100000, 200),
+    "sp_daily_spend_limit_usd": ("num", 0, 10000, 0.5),
+    "sp_daily_credit_limit": ("num", 0, 1000000, 100),
+    "sp_manual_max_age_days": ("num", 1, 365, 14),
+    "sp_auto_enabled": ("bool", None, None, False),
+    "sp_auto_min_confidence": ("num", 0.8, 1, 0.9),
+    "sp_kill_switch": ("bool", None, None, False),
 }
 
 
@@ -895,6 +917,12 @@ def save_settings(body: SettingsBody, admin: Admin = Depends(require_admin)):
         if kind == "int":
             if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
                 raise HTTPException(status_code=400, detail=f"{key} must be a whole number {lo}-{hi}.")
+        elif kind == "bool":
+            if not isinstance(value, bool):
+                raise HTTPException(status_code=400, detail=f"{key} must be true or false.")
+        elif kind == "enum":
+            if value not in hi:
+                raise HTTPException(status_code=400, detail=f"{key} must be one of {', '.join(hi)}.")
         elif kind == "num":
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not lo <= value <= hi:
                 raise HTTPException(status_code=400, detail=f"{key} must be a number {lo}-{hi}.")
